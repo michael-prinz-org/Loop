@@ -306,23 +306,35 @@ struct PodStatus: Equatable {
     /// OmnipodKit's pod wake-up tracking; nil for other pumps.
     var wakeUpCount: Int?
     var lastWakeUpDate: Date?
+    /// Last reservoir level the running pod reported; above `maximumReservoirReading` it is only a marker value.
+    var reservoirLevel: Double?
+
+    static let maximumReservoirReading: Double = 50
 
     static let unknown = PodStatus(isActive: nil, activatedAt: nil)
 
-    init(isActive: Bool?, activatedAt: Date?, wakeUpCount: Int? = nil, lastWakeUpDate: Date? = nil) {
+    var isReservoirAboveMaximumReading: Bool {
+        (reservoirLevel ?? 0) > Self.maximumReservoirReading
+    }
+
+    init(isActive: Bool?, activatedAt: Date?, wakeUpCount: Int? = nil, lastWakeUpDate: Date? = nil, reservoirLevel: Double? = nil) {
         self.isActive = isActive
         self.activatedAt = activatedAt
         self.wakeUpCount = wakeUpCount
         self.lastWakeUpDate = lastWakeUpDate
+        self.reservoirLevel = reservoirLevel
     }
 
     init(rawPumpManager: [String: Any]?) {
         let state = rawPumpManager?["state"] as? [String: Any]
+        let isActive = ConcentrationSwitchConfirmation.podActive(rawPumpManager: rawPumpManager)
+        let podState = isActive == true ? state?["podState"] as? [String: Any] : nil
         self.init(
-            isActive: ConcentrationSwitchConfirmation.podActive(rawPumpManager: rawPumpManager),
+            isActive: isActive,
             activatedAt: ConcentrationSwitchConfirmation.podStart(rawPumpManager: rawPumpManager),
             wakeUpCount: state?["podWakeUpCount"] as? Int,
-            lastWakeUpDate: state?["lastPodWakeUpDate"] as? Date
+            lastWakeUpDate: state?["lastPodWakeUpDate"] as? Date,
+            reservoirLevel: (podState?["lastInsulinMeasurements"] as? [String: Any])?["reservoirLevel"] as? Double
         )
     }
 }

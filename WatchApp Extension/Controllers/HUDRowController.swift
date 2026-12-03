@@ -85,7 +85,7 @@ extension HUDRowController {
         setDetail(basalFormatter.string(from: tempBasal, unit: unit))
     }
 
-    func setReservoirVolume(_ reservoirVolume: HKQuantity?) {
+    func setReservoirVolume(_ reservoirVolume: HKQuantity?, isMinimum: Bool = false) {
         guard let reservoirVolume = reservoirVolume else {
             setDetail(nil)
             return
@@ -96,6 +96,9 @@ extension HUDRowController {
             insulinFormatter.unitStyle = .long
             insulinFormatter.numberFormatter.minimumFractionDigits = 0
             insulinFormatter.numberFormatter.maximumFractionDigits = 0
+            if isMinimum {
+                insulinFormatter.numberFormatter.positiveSuffix = "+"
+            }
 
             return insulinFormatter
         }()

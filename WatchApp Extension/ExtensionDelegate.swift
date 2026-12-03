@@ -203,6 +203,31 @@ extension ExtensionDelegate: WCSessionDelegate {
     func session(_ session: WCSession, activationDidCompleteWith activationState: WCSessionActivationState, error: Error?) {
         if activationState == .activated {
             updateContext(session.receivedApplicationContext)
+
+            DispatchQueue.main.async {
+                self.refreshFromPhoneIfActive()
+            }
+        }
+    }
+
+    // The request made when the app opens is dropped while the phone is not yet reachable.
+    func sessionReachabilityDidChange(_ session: WCSession) {
+        log.default("WCSession.isReachable did change to %d", session.isReachable)
+
+        DispatchQueue.main.async {
+            self.refreshFromPhoneIfActive()
+        }
+    }
+
+    private func refreshFromPhoneIfActive() {
+        dispatchPrecondition(condition: .onQueue(.main))
+
+        guard WKExtension.shared().applicationState == .active, WCSession.default.isReachable else {
+            return
+        }
+
+        loopManager.requestContextUpdate {
+            self.loopManager.requestGlucoseBackfillIfNecessary()
         }
     }
 

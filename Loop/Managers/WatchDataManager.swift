@@ -279,9 +279,15 @@ final class WatchDataManager: NSObject {
             let carbsOnBoard = state.carbsOnBoard
 
             let context = WatchContext(glucose: glucose, glucoseUnit: self.deviceManager.preferredGlucoseUnit)
-            context.reservoir = reservoir?.unitVolume
             context.loopLastRunDate = manager.lastLoopCompleted
             let podStatus = PodStatus(rawPumpManager: self.deviceManager.rawPumpManager)
+            if podStatus.isReservoirAboveMaximumReading {
+                context.reservoir = PodStatus.maximumReservoirReading
+                context.reservoirIsMinimum = true
+            } else if let reservoir = reservoir, podStatus.isActive == nil || reservoir.startDate >= podStatus.activatedAt ?? .distantFuture {
+                // Pods report no level above 50 U, so the last stored value may belong to the previous pod.
+                context.reservoir = reservoir.unitVolume
+            }
             context.podWakeUpCount = podStatus.wakeUpCount
             context.lastPodWakeUpDate = podStatus.lastWakeUpDate
             context.cob = carbsOnBoard?.quantity.doubleValue(for: HKUnit.gram())

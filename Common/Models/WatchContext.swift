@@ -55,6 +55,8 @@ final class WatchContext: RawRepresentable {
     var cob: Double?
     var iob: Double?
     var reservoir: Double?
+    /// The pump only reports that the reservoir holds more than `reservoir`.
+    var reservoirIsMinimum: Bool?
     var reservoirPercentage: Double?
     var batteryPercentage: Double?
 
@@ -95,6 +97,7 @@ final class WatchContext: RawRepresentable {
         glucoseSyncIdentifier = rawValue["gs"] as? String
         iob = rawValue["iob"] as? Double
         reservoir = rawValue["r"] as? Double
+        reservoirIsMinimum = rawValue["rmin"] as? Bool
         reservoirPercentage = rawValue["rp"] as? Double
         batteryPercentage = rawValue["bp"] as? Double
 
@@ -166,6 +169,7 @@ final class WatchContext: RawRepresentable {
         raw["pwc"] = podWakeUpCount
         raw["pwd"] = lastPodWakeUpDate
         raw["r"] = reservoir
+        raw["rmin"] = reservoirIsMinimum
         raw["rbo"] = recommendedBolusDose
         raw["pce"] = potentialCarbEntry?.rawValue
         raw["rp"] = reservoirPercentage
