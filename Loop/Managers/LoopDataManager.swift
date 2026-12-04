@@ -1182,8 +1182,10 @@ extension LoopDataManager {
         dynamicISFContext = context
         if let context {
             carbStore.insulinSensitivityAtEntryStart = { context.carbEntrySensitivity(at: $0) }
+            carbStore.insulinSensitivityForFutureAbsorption = context.futureCarbSensitivity
         } else {
             carbStore.insulinSensitivityAtEntryStart = nil
+            carbStore.insulinSensitivityForFutureAbsorption = nil
         }
     }
 
@@ -1761,7 +1763,8 @@ extension LoopDataManager {
             endingAt: nil,
             effectVelocities: counteractionEffects,
             usingScheduledInsulinSensitivity: context == nil,
-            insulinSensitivityAtEntryStart: carbEntrySensitivity
+            insulinSensitivityAtEntryStart: carbEntrySensitivity,
+            insulinSensitivityForFutureAbsorption: context?.futureCarbSensitivity
         )
 
         let discrepancies = counteractionEffects.subtracting(carbEffect, withUniformInterval: carbStore.delta)

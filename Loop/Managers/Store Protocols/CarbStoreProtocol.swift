@@ -25,6 +25,8 @@ protocol CarbStoreProtocol: AnyObject {
     var carbRatioScheduleApplyingOverrideHistory: CarbRatioSchedule? { get }
 
     var insulinSensitivityAtEntryStart: ((Date) -> HKQuantity?)? { get set }
+
+    var insulinSensitivityForFutureAbsorption: (date: Date, quantity: HKQuantity)? { get set }
     
     var maximumAbsorptionTimeInterval: TimeInterval { get }
     
@@ -48,7 +50,7 @@ protocol CarbStoreProtocol: AnyObject {
     
     func glucoseEffects<Sample: CarbEntry>(of samples: [Sample], startingAt start: Date, endingAt end: Date?, effectVelocities: [GlucoseEffectVelocity]) throws -> [GlucoseEffect]
 
-    func glucoseEffects<Sample: CarbEntry>(of samples: [Sample], startingAt start: Date, endingAt end: Date?, effectVelocities: [GlucoseEffectVelocity], usingScheduledInsulinSensitivity: Bool, insulinSensitivityAtEntryStart: ((Date) -> HKQuantity?)?) throws -> [GlucoseEffect]
+    func glucoseEffects<Sample: CarbEntry>(of samples: [Sample], startingAt start: Date, endingAt end: Date?, effectVelocities: [GlucoseEffectVelocity], usingScheduledInsulinSensitivity: Bool, insulinSensitivityAtEntryStart: ((Date) -> HKQuantity?)?, insulinSensitivityForFutureAbsorption: (date: Date, quantity: HKQuantity)?) throws -> [GlucoseEffect]
     
     func getCarbsOnBoardValues(start: Date, end: Date?, effectVelocities: [GlucoseEffectVelocity]?, completion: @escaping (_ result: CarbStoreResult<[CarbValue]>) -> Void)
 
@@ -63,7 +65,7 @@ protocol CarbStoreProtocol: AnyObject {
 
 extension CarbStoreProtocol {
     /// For stores without per-call insulin sensitivity (test mocks); CarbStore implements it.
-    func glucoseEffects<Sample: CarbEntry>(of samples: [Sample], startingAt start: Date, endingAt end: Date?, effectVelocities: [GlucoseEffectVelocity], usingScheduledInsulinSensitivity: Bool, insulinSensitivityAtEntryStart: ((Date) -> HKQuantity?)?) throws -> [GlucoseEffect] {
+    func glucoseEffects<Sample: CarbEntry>(of samples: [Sample], startingAt start: Date, endingAt end: Date?, effectVelocities: [GlucoseEffectVelocity], usingScheduledInsulinSensitivity: Bool, insulinSensitivityAtEntryStart: ((Date) -> HKQuantity?)?, insulinSensitivityForFutureAbsorption: (date: Date, quantity: HKQuantity)?) throws -> [GlucoseEffect] {
         try glucoseEffects(of: samples, startingAt: start, endingAt: end, effectVelocities: effectVelocities)
     }
 }

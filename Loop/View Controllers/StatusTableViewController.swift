@@ -134,6 +134,7 @@ final class StatusTableViewController: LoopChartsTableViewController {
 
         if let gestureRecognizer = charts.gestureRecognizer {
             tableView.addGestureRecognizer(gestureRecognizer)
+            gestureRecognizer.addTarget(self, action: #selector(chartHighlightGestureChanged(_:)))
         }
 
         tableView.estimatedRowHeight = 74
@@ -226,6 +227,12 @@ final class StatusTableViewController: LoopChartsTableViewController {
 
     // This reflects whether the application is active 
     override var active: Bool {
+        willSet {
+            // Back to the current hours when the app returns; before the base class reloads.
+            if newValue && !active {
+                chartScrolledLeadingDate = nil
+            }
+        }
         didSet {
             hudView?.loopCompletionHUD.assertTimer(active)
             updateHUDActive()
@@ -419,21 +426,99 @@ final class StatusTableViewController: LoopChartsTableViewController {
     }
 
     private func updateChartDateRange() {
-        // How far back should we show data? Use the screen size as a guide.
-        let availableWidth = (refreshContext.newSize ?? tableView.bounds.size).width - charts.fixedHorizontalMargin
-
-        let totalHours = floor(Double(availableWidth / LoopConstants.minimumChartWidthPerHour))
+        // How far back should we show data? Use the screen size as a guide; in portrait the charts scroll over the hours of landscape.
+        let size = refreshContext.newSize ?? tableView.bounds.size
         let futureHours = ceil(deviceManager.doseStore.longestEffectDuration.hours)
-        let historyHours = max(LoopConstants.statusChartMinimumHistoryDisplay.hours, totalHours - futureHours)
+        let dateRange = { (width: CGFloat) -> (start: Date, hours: Double) in
+            let totalHours = floor(Double((width - self.charts.fixedHorizontalMargin) / LoopConstants.minimumChartWidthPerHour))
+            let historyHours = max(LoopConstants.statusChartMinimumHistoryDisplay.hours, totalHours - futureHours)
+            let date = Date(timeIntervalSinceNow: -TimeInterval(hours: historyHours))
+            let start = Calendar.current.nextDate(after: date, matching: DateComponents(minute: 0), matchingPolicy: .strict, direction: .backward) ?? date
+            return (start, totalHours)
+        }
+        let visible = dateRange(size.width)
+        let content = dateRange(max(size.width, size.height))
+        chartVisibleHours = max(1, visible.hours)
+        chartContentHours = max(chartVisibleHours, content.hours)
+        chartDefaultLeadingDate = visible.start
 
-        let date = Date(timeIntervalSinceNow: -TimeInterval(hours: historyHours))
-        let chartStartDate = Calendar.current.nextDate(after: date, matching: DateComponents(minute: 0), matchingPolicy: .strict, direction: .backward) ?? date
+        let chartStartDate = content.start
         if charts.startDate != chartStartDate {
             refreshContext.formUnion(RefreshContext.all)
         }
         charts.startDate = chartStartDate
-        charts.maxEndDate = chartStartDate.addingTimeInterval(.hours(totalHours))
+        charts.maxEndDate = chartStartDate.addingTimeInterval(.hours(chartContentHours))
         charts.updateEndDate(charts.maxEndDate)
+    }
+
+    // MARK: - Chart scrolling
+
+    /// Hours across the visible chart width and across the scrollable chart (the hours shown in landscape); equal in landscape.
+    private var chartVisibleHours = 1.0
+    private var chartContentHours = 1.0
+    /// The first date in the plot until the user scrolls, as before the charts became scrollable.
+    private var chartDefaultLeadingDate = Date()
+    private var chartScrolledLeadingDate: Date?
+    private var isHighlightingChart = false
+    private let chartScrollViews = NSHashTable<ScrollableChartView>.weakObjects()
+
+    /// The chart for `frame`, wider than it and scrolling while the screen is narrower than in landscape; all charts scroll together.
+    private func scrollableChart(_ row: ChartRow, frame: CGRect) -> UIView? {
+        let margin = charts.fixedHorizontalMargin
+        let hourWidth = (frame.width - margin) / CGFloat(chartVisibleHours)
+        guard hourWidth > 0 else {
+            return nil
+        }
+        let contentFrame = CGRect(x: 0, y: 0, width: margin + hourWidth * CGFloat(chartContentHours), height: frame.height)
+
+        let chart: Chart?
+        switch row {
+        case .glucose:
+            chart = statusCharts.glucoseChart(withFrame: contentFrame)
+        case .iob:
+            chart = statusCharts.iobChart(withFrame: contentFrame)
+        case .dose:
+            chart = statusCharts.doseChart(withFrame: contentFrame)
+        case .cob:
+            chart = statusCharts.cobChart(withFrame: contentFrame)
+        case .insulinEffect:
+            chart = nil
+        }
+        guard let chartView = chart?.view else {
+            return nil
+        }
+
+        let leadingDate = chartScrolledLeadingDate ?? chartDefaultLeadingDate
+        let view = ScrollableChartView(
+            frame: frame,
+            chartView: chartView,
+            axisWidth: margin - ChartSettings.default.trailing,
+            contentOffsetX: hourWidth * CGFloat(leadingDate.timeIntervalSince(charts.startDate).hours)
+        )
+        view.isScrollEnabled = !isHighlightingChart
+        view.didScroll = { [weak self, weak view] offsetX in
+            guard let self, let view else {
+                return
+            }
+            self.chartScrolledLeadingDate = self.charts.startDate.addingTimeInterval(.hours(Double(offsetX / hourWidth)))
+            for other in self.chartScrollViews.allObjects where other !== view {
+                other.setContentOffsetX(offsetX)
+            }
+        }
+        chartScrollViews.add(view)
+        return view
+    }
+
+    /// Dragging the value highlight must not scroll the charts.
+    @objc private func chartHighlightGestureChanged(_ gestureRecognizer: UIGestureRecognizer) {
+        let highlighting = gestureRecognizer.state == .began || gestureRecognizer.state == .changed
+        guard highlighting != isHighlightingChart else {
+            return
+        }
+        isHighlightingChart = highlighting
+        for view in chartScrollViews.allObjects {
+            view.isScrollEnabled = !highlighting
+        }
     }
 
     override func reloadData(animated: Bool = false) {
@@ -1102,23 +1187,23 @@ final class StatusTableViewController: LoopChartsTableViewController {
             switch ChartRow(rawValue: indexPath.row)! {
             case .glucose:
                 cell.setChartGenerator(generator: { [weak self] (frame) in
-                    return self?.statusCharts.glucoseChart(withFrame: frame)?.view
+                    return self?.scrollableChart(.glucose, frame: frame)
                 })
                 cell.setTitleLabelText(label: NSLocalizedString("Glucose", comment: "The title of the glucose and prediction graph"))
                 cell.doesNavigate = automaticDosingStatus.automaticDosingEnabled || !FeatureFlags.simpleBolusCalculatorEnabled
             case .iob:
                 cell.setChartGenerator(generator: { [weak self] (frame) in
-                    return self?.statusCharts.iobChart(withFrame: frame)?.view
+                    return self?.scrollableChart(.iob, frame: frame)
                 })
                 cell.setTitleLabelText(label: NSLocalizedString("Active Insulin", comment: "The title of the Insulin On-Board graph"))
             case .dose:
                 cell.setChartGenerator(generator: { [weak self] (frame) in
-                    return self?.statusCharts.doseChart(withFrame: frame)?.view
+                    return self?.scrollableChart(.dose, frame: frame)
                 })
                 cell.setTitleLabelText(label: NSLocalizedString("Insulin Delivery", comment: "The title of the insulin delivery graph"))
             case .cob:
                 cell.setChartGenerator(generator: { [weak self] (frame) in
-                    return self?.statusCharts.cobChart(withFrame: frame)?.view
+                    return self?.scrollableChart(.cob, frame: frame)
                 })
                 cell.setTitleLabelText(label: NSLocalizedString("Active Carbohydrates", comment: "The title of the Carbs On-Board graph"))
             case .insulinEffect:
@@ -2394,5 +2479,108 @@ private extension UITableViewCell {
     func applyFullBleedBackground() {
         backgroundConfiguration?.backgroundInsets = NSDirectionalEdgeInsets(top: 0, leading: 0, bottom: 5, trailing: 0)
         backgroundConfiguration?.cornerRadius = 0
+    }
+}
+
+/// A chart wider than its frame that scrolls horizontally, with its y-axis labels pinned to the leading edge.
+private final class ScrollableChartView: UIView, UIScrollViewDelegate {
+    private let scrollView = UIScrollView()
+    // Keeps the chart view's own frame at the origin, which the charts manager's cache compares.
+    private let contentView = UIView()
+    private let axisView = UIImageView()
+    private let chartView: UIView
+    private let axisWidth: CGFloat
+    private let isScrollable: Bool
+    private var axisNeedsRender = true
+
+    /// The content offset while the user scrolls.
+    var didScroll: ((CGFloat) -> Void)?
+
+    var isScrollEnabled: Bool {
+        get { scrollView.panGestureRecognizer.isEnabled }
+        set { scrollView.panGestureRecognizer.isEnabled = newValue && isScrollable }
+    }
+
+    init(frame: CGRect, chartView: UIView, axisWidth: CGFloat, contentOffsetX: CGFloat) {
+        self.chartView = chartView
+        self.axisWidth = axisWidth
+        isScrollable = chartView.bounds.width > frame.width + 1 && frame.width > axisWidth
+        super.init(frame: frame)
+
+        // While scrollable the plot scrolls right of the y-axis strip, never under the labels.
+        let leading = isScrollable ? axisWidth : 0
+        scrollView.frame = CGRect(x: leading, y: 0, width: bounds.width - leading, height: bounds.height)
+        scrollView.contentSize = CGSize(width: chartView.bounds.width - leading, height: bounds.height)
+        scrollView.contentInsetAdjustmentBehavior = .never
+        scrollView.showsHorizontalScrollIndicator = false
+        scrollView.showsVerticalScrollIndicator = false
+        scrollView.bounces = false
+        scrollView.isDirectionalLockEnabled = true
+        scrollView.delegate = self
+        // Taps fall through to the cell (open the details); the pan scrolls from anywhere on the chart.
+        scrollView.isUserInteractionEnabled = false
+        addGestureRecognizer(scrollView.panGestureRecognizer)
+
+        contentView.frame = CGRect(x: -leading, y: 0, width: chartView.bounds.width, height: chartView.bounds.height)
+        contentView.addSubview(chartView)
+        scrollView.addSubview(contentView)
+        addSubview(scrollView)
+
+        axisView.frame = CGRect(x: 0, y: 0, width: axisWidth, height: bounds.height)
+        axisView.isHidden = !isScrollable
+        addSubview(axisView)
+
+        isScrollEnabled = true
+        setContentOffsetX(contentOffsetX)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    func setContentOffsetX(_ x: CGFloat) {
+        let maximum = max(0, scrollView.contentSize.width - scrollView.bounds.width)
+        scrollView.contentOffset = CGPoint(x: min(max(0, x), maximum), y: 0)
+    }
+
+    func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        guard scrollView.isTracking || scrollView.isDecelerating else {
+            return
+        }
+        didScroll?(scrollView.contentOffset.x)
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+
+        if axisNeedsRender, isScrollable, window != nil {
+            renderAxis()
+        }
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        setNeedsLayout()
+    }
+
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+
+        if traitCollection.hasDifferentColorAppearance(comparedTo: previousTraitCollection) {
+            axisNeedsRender = true
+            setNeedsLayout()
+        }
+    }
+
+    /// Copies the chart's strip left of the plot, which holds the y-axis labels.
+    private func renderAxis() {
+        axisNeedsRender = false
+        let format = UIGraphicsImageRendererFormat(for: traitCollection)
+        format.opaque = false
+        axisView.image = UIGraphicsImageRenderer(size: axisView.bounds.size, format: format).image { context in
+            self.traitCollection.performAsCurrent {
+                self.chartView.layer.render(in: context.cgContext)
+            }
+        }
     }
 }

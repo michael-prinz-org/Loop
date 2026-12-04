@@ -374,17 +374,46 @@ struct DynamicISFContext {
         value(at: date).map { HKQuantity(unit: .milligramsPerDeciliter, doubleValue: $0.sensitivity) }
     }
 
-    /// Like `DoseStore.getGlucoseEffects(start:end:basalDosingEnd:)`, with each dose's Dynamic ISF.
+    /// Effects after this date use the current ISF (like a dose now); before it, each dose's and carb entry's own. Rounded up to the
+    /// 5-minute effect grid so insulin counteraction and retrospective correction, which read the effect after the latest glucose, keep it.
+    var futureEffectsStart: Date {
+        referenceDate.dateCeiledToTimeInterval(.minutes(5))
+    }
+
+    var futureCarbSensitivity: (date: Date, quantity: HKQuantity) {
+        (futureEffectsStart, HKQuantity(unit: .milligramsPerDeciliter, doubleValue: sensitivity(at: referenceDate)))
+    }
+
+    /// Like `DoseStore.getGlucoseEffects(start:end:basalDosingEnd:)`, with each dose's Dynamic ISF up to `futureEffectsStart` and the
+    /// current one afterwards, so insulin on board lowers the forecast by as much as the dosing ISF assumes.
     func insulinEffects(start: Date, basalDosingEnd: Date?, insulinModelProvider: InsulinModelProvider, longestEffectDuration: TimeInterval) -> [GlucoseEffect] {
         let doses = history.doses.filterDateRange(start.addingTimeInterval(-longestEffectDuration), nil).map { dose -> DoseEntry in
             dose.type == .bolus ? dose : dose.trimmed(to: basalDosingEnd)
         }
-        return doses.glucoseEffects(
+        let effects = doses.glucoseEffects(
             insulinModelProvider: insulinModelProvider,
             longestEffectDuration: longestEffectDuration,
             insulinSensitivityForDose: { sensitivity(at: $0.startDate) },
             from: start
         ).filterDateRange(start, nil)
+
+        let currentSensitivity = sensitivity(at: referenceDate)
+        let splitDate = futureEffectsStart
+        let futureEffects = doses.glucoseEffects(
+            insulinModelProvider: insulinModelProvider,
+            longestEffectDuration: longestEffectDuration,
+            insulinSensitivityForDose: { _ in currentSensitivity },
+            from: splitDate
+        )
+        guard let futureStart = futureEffects.first, futureStart.startDate == splitDate,
+              let splitEffect = effects.last(where: { $0.startDate <= splitDate }), splitEffect.startDate == splitDate else {
+            return effects
+        }
+        let unit = HKUnit.milligramsPerDeciliter
+        let offset = splitEffect.quantity.doubleValue(for: unit) - futureStart.quantity.doubleValue(for: unit)
+        return effects.filter { $0.startDate <= splitDate } + futureEffects.dropFirst().map {
+            GlucoseEffect(startDate: $0.startDate, quantity: HKQuantity(unit: unit, doubleValue: $0.quantity.doubleValue(for: unit) + offset))
+        }
     }
 
     /// For doses starting now: the dynamic ISF at `glucose` (mg/dL) as a constant schedule in `profile`'s unit.

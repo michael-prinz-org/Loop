@@ -49,6 +49,8 @@ class MockCarbStore: CarbStoreProtocol {
     )!
 
     var insulinSensitivityAtEntryStart: ((Date) -> HKQuantity?)?
+
+    var insulinSensitivityForFutureAbsorption: (date: Date, quantity: HKQuantity)?
     
     var maximumAbsorptionTimeInterval: TimeInterval {
         return defaultAbsorptionTimes.slow * 2

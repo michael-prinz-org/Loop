@@ -244,17 +244,27 @@ final class DynamicISFScenarioTests: LoopDataManagerTests {
         XCTAssertEqual(overrideBolus, 1.2 * bolus(profileOverride), accuracy: 0.01)
     }
 
-    // MARK: Missing inputs
+    // MARK: Insulin on board
 
-    func testDoseWithoutRecentGlucoseUsesProfileSensitivity() {
-        // The scenario's only glucose value is at its current date: a dose 30 minutes earlier has no glucose ≤ 15 minutes old.
-        var earlier = Setup(scenario: .highAndStable)
-        earlier.boluses = [(age: .minutes(30), units: 2)]
-        var earlierProfile = earlier
-        earlierProfile.dynamicISF = false
+    func testInsulinOnBoardReducesCorrectionByItsUnitsLikeProfile() {
+        // The bolus 30 minutes ago had no glucose ≤ 15 minutes old (profile ISF 50); its remaining effect uses the current
+        // 50 / 1.2 like the correction, so it takes as many units off the bolus as without Dynamic ISF, not 1.2 times as many.
+        let dynamic = Setup(scenario: .highAndStable)
+        var dynamicWithBolus = dynamic
+        dynamicWithBolus.boluses = [(age: .minutes(30), units: 1)]
+        var profile = dynamic
+        profile.dynamicISF = false
+        var profileWithBolus = dynamicWithBolus
+        profileWithBolus.dynamicISF = false
 
-        XCTAssertEqual(eventualGlucoseFromInsulin(earlier), eventualGlucoseFromInsulin(earlierProfile), accuracy: 1e-6)
+        let profileReduction = bolus(profile) - bolus(profileWithBolus)
 
+        XCTAssertGreaterThan(profileReduction, 0.5)
+        XCTAssertGreaterThan(bolus(dynamicWithBolus), 0)
+        XCTAssertEqual(bolus(dynamic) - bolus(dynamicWithBolus), profileReduction, accuracy: 0.02)
+    }
+
+    func testDoseNowUsesCurrentGlucose() {
         // A dose now uses BG 200 (ratio 1.2): 2 U lower glucose by 2 × 50 / 1.2 instead of 2 × 50 mg/dL.
         var current = Setup(scenario: .highAndStable)
         current.boluses = [(age: 0, units: 2)]
@@ -263,6 +273,8 @@ final class DynamicISFScenarioTests: LoopDataManagerTests {
 
         XCTAssertEqual(eventualGlucoseFromInsulin(current) - eventualGlucoseFromInsulin(currentProfile), 100 - 100 / 1.2, accuracy: 1)
     }
+
+    // MARK: Missing inputs
 
     func testMissingTotalDailyDoseUsesProfileSensitivity() {
         // Six hours of doses: no TDD of the last 24 hours.
@@ -318,7 +330,8 @@ private final class EntrySensitivityCarbStore: MockCarbStore {
             from: start,
             to: end,
             carbRatios: carbRatio,
-            insulinSensitivities: insulinSensitivity
+            insulinSensitivities: insulinSensitivity,
+            insulinSensitivityAfter: insulinSensitivityForFutureAbsorption
         )
     }
 }
