@@ -440,7 +440,9 @@ final class StatusTableViewController: LoopChartsTableViewController {
         let content = dateRange(max(size.width, size.height))
         chartVisibleHours = max(1, visible.hours)
         chartContentHours = max(chartVisibleHours, content.hours)
-        chartDefaultLeadingDate = visible.start
+        let alwaysVisibleStart = Date(timeIntervalSinceNow: -chartAlwaysVisibleHistory)
+        chartLatestLeadingDate = Calendar.current.nextDate(after: alwaysVisibleStart, matching: DateComponents(minute: 0), matchingPolicy: .strict, direction: .backward) ?? alwaysVisibleStart
+        chartDefaultLeadingDate = min(visible.start, chartLatestLeadingDate)
 
         let chartStartDate = content.start
         if charts.startDate != chartStartDate {
@@ -456,8 +458,12 @@ final class StatusTableViewController: LoopChartsTableViewController {
     /// Hours across the visible chart width and across the scrollable chart (the hours shown in landscape); equal in landscape.
     private var chartVisibleHours = 1.0
     private var chartContentHours = 1.0
-    /// The first date in the plot until the user scrolls, as before the charts became scrollable.
+    /// The first date in the plot until the user scrolls.
     private var chartDefaultLeadingDate = Date()
+    /// The recent history that stays in view while scrolling towards the prediction.
+    private let chartAlwaysVisibleHistory: TimeInterval = .hours(2)
+    /// The latest first date in the plot: the start of the hour `chartAlwaysVisibleHistory` ago.
+    private var chartLatestLeadingDate = Date()
     private var chartScrolledLeadingDate: Date?
     private var isHighlightingChart = false
     private let chartScrollViews = NSHashTable<ScrollableChartView>.weakObjects()
@@ -489,7 +495,8 @@ final class StatusTableViewController: LoopChartsTableViewController {
             frame: frame,
             chartView: chartView,
             axisWidth: margin - ChartSettings.default.trailing,
-            contentOffsetX: hourWidth * CGFloat(leadingDate.timeIntervalSince(charts.startDate).hours)
+            contentOffsetX: hourWidth * CGFloat(leadingDate.timeIntervalSince(charts.startDate).hours),
+            maximumContentOffsetX: hourWidth * CGFloat(max(0, chartLatestLeadingDate.timeIntervalSince(charts.startDate).hours))
         )
         view.isScrollEnabled = !isHighlightingChart
         view.didScroll = { [weak self, weak view] offsetX in
@@ -2540,16 +2547,18 @@ private final class ScrollableChartView: UIView, UIScrollViewDelegate {
         set { scrollView.panGestureRecognizer.isEnabled = newValue && isScrollable }
     }
 
-    init(frame: CGRect, chartView: UIView, axisWidth: CGFloat, contentOffsetX: CGFloat) {
+    /// - Parameter maximumContentOffsetX: How far the plot scrolls towards its end; the chart beyond it stays out of view.
+    init(frame: CGRect, chartView: UIView, axisWidth: CGFloat, contentOffsetX: CGFloat, maximumContentOffsetX: CGFloat) {
         self.chartView = chartView
         self.axisWidth = axisWidth
-        isScrollable = chartView.bounds.width > frame.width + 1 && frame.width > axisWidth
+        isScrollable = chartView.bounds.width > frame.width + 1 && frame.width > axisWidth && maximumContentOffsetX > 1
         super.init(frame: frame)
 
         // While scrollable the plot scrolls right of the y-axis strip, never under the labels.
         let leading = isScrollable ? axisWidth : 0
         scrollView.frame = CGRect(x: leading, y: 0, width: bounds.width - leading, height: bounds.height)
-        scrollView.contentSize = CGSize(width: chartView.bounds.width - leading, height: bounds.height)
+        let scrollableWidth = isScrollable ? min(chartView.bounds.width - leading, maximumContentOffsetX + scrollView.bounds.width) : chartView.bounds.width
+        scrollView.contentSize = CGSize(width: scrollableWidth, height: bounds.height)
         scrollView.contentInsetAdjustmentBehavior = .never
         scrollView.showsHorizontalScrollIndicator = false
         scrollView.showsVerticalScrollIndicator = false
