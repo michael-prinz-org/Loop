@@ -1929,7 +1929,46 @@ final class StatusTableViewController: LoopChartsTableViewController {
 
     @objc private func showLoopCompletionMessage(_: Any) {
         guard let loopCompletionMessage = hudView?.loopCompletionHUD.loopCompletionMessage else { return }
-        presentLoopCompletionMessage(title: loopCompletionMessage.title, message: loopCompletionMessage.message)
+        var message = loopCompletionMessage.message
+        if let podCommunicationNote {
+            message += "\n\n" + podCommunicationNote
+        }
+        presentLoopCompletionMessage(title: loopCompletionMessage.title, message: message)
+    }
+
+    /// With the custom pod communication interval, when the pod last sent data. Information only, never a warning:
+    /// cycles that need no dose change do not contact the pod by design. A dose that fails to reach the pod already
+    /// ages the loop completion HUD.
+    private var podCommunicationNote: String? {
+        let settings = deviceManager.loopManager.settings
+        guard settings.podCommunicationIntervalEnabled, deviceManager.pumpManager != nil else {
+            return nil
+        }
+        let lastPumpData = deviceManager.doseStore.lastAddedPumpData
+        guard lastPumpData != .distantPast else {
+            return nil
+        }
+
+        let formatter = DateComponentsFormatter()
+        formatter.allowedUnits = [.day, .hour, .minute]
+        formatter.maximumUnitCount = 1
+        formatter.unitsStyle = .short
+
+        let ago = max(0, Date().timeIntervalSince(lastPumpData))
+        let interval = LoopSettings.clampedPodCommunicationInterval(settings.podCommunicationInterval)
+        guard let intervalString = formatter.string(from: interval) else {
+            return nil
+        }
+        let agoString: String
+        if ago < .minutes(1) {
+            agoString = NSLocalizedString("less than 1 min ago", comment: "Last pod communication less than a minute ago")
+        } else if let formatted = formatter.string(from: ago) {
+            agoString = String(format: NSLocalizedString("%@ ago", comment: "Time since the last pod communication (1: the localized time interval)"), formatted)
+        } else {
+            return nil
+        }
+
+        return String(format: NSLocalizedString("Last pod communication %1$@. Pod communication interval: %2$@.", comment: "Informational note on the last pod communication in the loop completion message (1: time since the last pod communication) (2: the pod communication interval)"), agoString, intervalString)
     }
 
     private func presentLoopCompletionMessage(title: String, message: String) {
