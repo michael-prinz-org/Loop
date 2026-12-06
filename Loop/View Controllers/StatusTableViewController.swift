@@ -426,25 +426,28 @@ final class StatusTableViewController: LoopChartsTableViewController {
     }
 
     private func updateChartDateRange() {
-        // How far back should we show data? Use the screen size as a guide; in portrait the charts scroll over the hours of landscape.
+        // How far back should we show data? Use the screen size as a guide for the visible hours; the charts scroll back over `chartScrollableHistory`.
         let size = refreshContext.newSize ?? tableView.bounds.size
         let futureHours = ceil(deviceManager.doseStore.longestEffectDuration.hours)
+        let startOfHour = { (date: Date) -> Date in
+            Calendar.current.nextDate(after: date, matching: DateComponents(minute: 0), matchingPolicy: .strict, direction: .backward) ?? date
+        }
         let dateRange = { (width: CGFloat) -> (start: Date, hours: Double) in
             let totalHours = floor(Double((width - self.charts.fixedHorizontalMargin) / LoopConstants.minimumChartWidthPerHour))
             let historyHours = max(LoopConstants.statusChartMinimumHistoryDisplay.hours, totalHours - futureHours)
-            let date = Date(timeIntervalSinceNow: -TimeInterval(hours: historyHours))
-            let start = Calendar.current.nextDate(after: date, matching: DateComponents(minute: 0), matchingPolicy: .strict, direction: .backward) ?? date
-            return (start, totalHours)
+            return (startOfHour(Date(timeIntervalSinceNow: -TimeInterval(hours: historyHours))), totalHours)
         }
         let visible = dateRange(size.width)
-        let content = dateRange(max(size.width, size.height))
+        let landscape = dateRange(max(size.width, size.height))
+        // The scrollable chart ends where landscape ends and starts `chartScrollableHistory` back.
+        let contentStart = min(landscape.start, startOfHour(Date(timeIntervalSinceNow: -chartScrollableHistory)))
+        let contentEnd = landscape.start.addingTimeInterval(.hours(landscape.hours))
         chartVisibleHours = max(1, visible.hours)
-        chartContentHours = max(chartVisibleHours, content.hours)
-        let alwaysVisibleStart = Date(timeIntervalSinceNow: -chartAlwaysVisibleHistory)
-        chartLatestLeadingDate = Calendar.current.nextDate(after: alwaysVisibleStart, matching: DateComponents(minute: 0), matchingPolicy: .strict, direction: .backward) ?? alwaysVisibleStart
+        chartContentHours = max(chartVisibleHours, contentEnd.timeIntervalSince(contentStart).hours)
+        chartLatestLeadingDate = startOfHour(Date(timeIntervalSinceNow: -chartAlwaysVisibleHistory))
         chartDefaultLeadingDate = min(visible.start, chartLatestLeadingDate)
 
-        let chartStartDate = content.start
+        let chartStartDate = contentStart
         if charts.startDate != chartStartDate {
             refreshContext.formUnion(RefreshContext.all)
         }
@@ -455,9 +458,11 @@ final class StatusTableViewController: LoopChartsTableViewController {
 
     // MARK: - Chart scrolling
 
-    /// Hours across the visible chart width and across the scrollable chart (the hours shown in landscape); equal in landscape.
+    /// Hours across the visible chart width and across the scrollable chart.
     private var chartVisibleHours = 1.0
     private var chartContentHours = 1.0
+    /// How far back the charts scroll, in portrait and landscape; well within the stores' local cache.
+    private let chartScrollableHistory: TimeInterval = .hours(24)
     /// The first date in the plot until the user scrolls.
     private var chartDefaultLeadingDate = Date()
     /// The recent history that stays in view while scrolling towards the prediction.
@@ -476,10 +481,15 @@ final class StatusTableViewController: LoopChartsTableViewController {
             return nil
         }
         let contentFrame = CGRect(x: 0, y: 0, width: margin + hourWidth * CGFloat(chartContentHours), height: frame.height)
+        // Where the scroll view puts the plot: it stops at `chartLatestLeadingDate` and at the end of the chart.
+        let latestLeadingDate = min(chartLatestLeadingDate, charts.startDate.addingTimeInterval(.hours(chartContentHours - chartVisibleHours)))
+        let leadingDate = max(charts.startDate, min(chartScrolledLeadingDate ?? chartDefaultLeadingDate, latestLeadingDate))
 
         let chart: Chart?
         switch row {
         case .glucose:
+            // The glucose scale fits the hours in view; `chartDidEndScrolling` regenerates it for the hours scrolled to.
+            statusCharts.glucoseYAxisDateRange = leadingDate...leadingDate.addingTimeInterval(.hours(chartVisibleHours))
             chart = statusCharts.glucoseChart(withFrame: contentFrame)
         case .dose:
             chart = statusCharts.doseChart(withFrame: contentFrame)
@@ -490,7 +500,6 @@ final class StatusTableViewController: LoopChartsTableViewController {
             return nil
         }
 
-        let leadingDate = chartScrolledLeadingDate ?? chartDefaultLeadingDate
         let view = ScrollableChartView(
             frame: frame,
             chartView: chartView,
@@ -508,8 +517,20 @@ final class StatusTableViewController: LoopChartsTableViewController {
                 other.setContentOffsetX(offsetX)
             }
         }
+        view.didEndScrolling = { [weak self] in
+            self?.chartDidEndScrolling()
+        }
         chartScrollViews.add(view)
         return view
+    }
+
+    /// Regenerates the glucose chart so its scale fits the hours scrolled to.
+    private func chartDidEndScrolling() {
+        // After the scroll view's delegate callback returns, since the reload replaces that scroll view.
+        DispatchQueue.main.async {
+            let glucoseRow = IndexPath(row: ChartRow.glucose.rawValue, section: Section.charts.rawValue)
+            (self.tableView.cellForRow(at: glucoseRow) as? ChartTableViewCell)?.reloadChart()
+        }
     }
 
     /// Dragging the value highlight must not scroll the charts.
@@ -2542,6 +2563,9 @@ private final class ScrollableChartView: UIView, UIScrollViewDelegate {
     /// The content offset while the user scrolls.
     var didScroll: ((CGFloat) -> Void)?
 
+    /// The touch highlight draws the value label 21 pt above the chart, in the cell's title line (hidden while highlighting).
+    private static let highlightLabelOverflow: CGFloat = 34
+
     var isScrollEnabled: Bool {
         get { scrollView.panGestureRecognizer.isEnabled }
         set { scrollView.panGestureRecognizer.isEnabled = newValue && isScrollable }
@@ -2554,11 +2578,13 @@ private final class ScrollableChartView: UIView, UIScrollViewDelegate {
         isScrollable = chartView.bounds.width > frame.width + 1 && frame.width > axisWidth && maximumContentOffsetX > 1
         super.init(frame: frame)
 
-        // While scrollable the plot scrolls right of the y-axis strip, never under the labels.
+        // While scrollable the plot scrolls right of the y-axis strip, never under the labels. The scroll view reaches
+        // `Self.highlightLabelOverflow` above the chart, so its clipping keeps the touch highlight's value label in view.
         let leading = isScrollable ? axisWidth : 0
-        scrollView.frame = CGRect(x: leading, y: 0, width: bounds.width - leading, height: bounds.height)
+        let top = Self.highlightLabelOverflow
+        scrollView.frame = CGRect(x: leading, y: -top, width: bounds.width - leading, height: bounds.height + top)
         let scrollableWidth = isScrollable ? min(chartView.bounds.width - leading, maximumContentOffsetX + scrollView.bounds.width) : chartView.bounds.width
-        scrollView.contentSize = CGSize(width: scrollableWidth, height: bounds.height)
+        scrollView.contentSize = CGSize(width: scrollableWidth, height: scrollView.bounds.height)
         scrollView.contentInsetAdjustmentBehavior = .never
         scrollView.showsHorizontalScrollIndicator = false
         scrollView.showsVerticalScrollIndicator = false
@@ -2569,7 +2595,7 @@ private final class ScrollableChartView: UIView, UIScrollViewDelegate {
         scrollView.isUserInteractionEnabled = false
         addGestureRecognizer(scrollView.panGestureRecognizer)
 
-        contentView.frame = CGRect(x: -leading, y: 0, width: chartView.bounds.width, height: chartView.bounds.height)
+        contentView.frame = CGRect(x: -leading, y: top, width: chartView.bounds.width, height: chartView.bounds.height)
         contentView.addSubview(chartView)
         scrollView.addSubview(contentView)
         addSubview(scrollView)
@@ -2596,6 +2622,19 @@ private final class ScrollableChartView: UIView, UIScrollViewDelegate {
             return
         }
         didScroll?(scrollView.contentOffset.x)
+    }
+
+    /// The user's scroll came to rest.
+    var didEndScrolling: (() -> Void)?
+
+    func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+        if !decelerate {
+            didEndScrolling?()
+        }
+    }
+
+    func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
+        didEndScrolling?()
     }
 
     override func layoutSubviews() {
