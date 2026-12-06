@@ -843,6 +843,18 @@
         }
       }
     },
+    "%@ ago" : {
+      "comment" : "Time since the last pod communication (1: the localized time interval)",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "vor %@"
+          }
+        }
+      }
+    },
     "%@ remaining" : {
       "comment" : "Estimated remaining duration with more than a minute",
       "localizations" : {
@@ -24453,6 +24465,18 @@
         }
       }
     },
+    "Last pod communication %1$@. Pod communication interval: %2$@." : {
+      "comment" : "Informational note on the last pod communication in the loop completion message (1: time since the last pod communication) (2: the pod communication interval)",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Letzte Pod-Kommunikation %1$@\nPod-Kommunikationsintervall: %2$@"
+          }
+        }
+      }
+    },
     "Launches CGM app" : {
       "comment" : "Glucose HUD accessibility hint",
       "extractionState" : "manual",
@@ -24670,6 +24694,18 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "了解更多"
+          }
+        }
+      }
+    },
+    "less than 1 min ago" : {
+      "comment" : "Last pod communication less than a minute ago",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "vor weniger als 1 Min."
           }
         }
       }
