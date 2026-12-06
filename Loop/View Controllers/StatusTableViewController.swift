@@ -475,13 +475,9 @@ final class StatusTableViewController: LoopChartsTableViewController {
         switch row {
         case .glucose:
             chart = statusCharts.glucoseChart(withFrame: contentFrame)
-        case .iob:
-            chart = statusCharts.iobChart(withFrame: contentFrame)
         case .dose:
             chart = statusCharts.doseChart(withFrame: contentFrame)
-        case .cob:
-            chart = statusCharts.cobChart(withFrame: contentFrame)
-        case .insulinEffect:
+        case .iob, .cob, .insulinEffect:
             chart = nil
         }
         guard let chartView = chart?.view else {
@@ -814,11 +810,16 @@ final class StatusTableViewController: LoopChartsTableViewController {
 
     private enum ChartRow: Int, CaseIterable {
         case glucose
+        /// Compact: title and current value only, no chart.
         case iob
-        case dose
+        /// Compact: title and current value only, no chart.
         case cob
+        case dose
         case insulinEffect
     }
+
+    /// Height of the compact `.iob` and `.cob` rows: the cell's title line within its layout margins.
+    private let compactChartRowHeight: CGFloat = 44
 
     // MARK: Insulin effect
 
@@ -1192,9 +1193,7 @@ final class StatusTableViewController: LoopChartsTableViewController {
                 cell.setTitleLabelText(label: NSLocalizedString("Glucose", comment: "The title of the glucose and prediction graph"))
                 cell.doesNavigate = automaticDosingStatus.automaticDosingEnabled || !FeatureFlags.simpleBolusCalculatorEnabled
             case .iob:
-                cell.setChartGenerator(generator: { [weak self] (frame) in
-                    return self?.scrollableChart(.iob, frame: frame)
-                })
+                cell.setChartGenerator(generator: nil)
                 cell.setTitleLabelText(label: NSLocalizedString("Active Insulin", comment: "The title of the Insulin On-Board graph"))
             case .dose:
                 cell.setChartGenerator(generator: { [weak self] (frame) in
@@ -1202,9 +1201,7 @@ final class StatusTableViewController: LoopChartsTableViewController {
                 })
                 cell.setTitleLabelText(label: NSLocalizedString("Insulin Delivery", comment: "The title of the insulin delivery graph"))
             case .cob:
-                cell.setChartGenerator(generator: { [weak self] (frame) in
-                    return self?.scrollableChart(.cob, frame: frame)
-                })
+                cell.setChartGenerator(generator: nil)
                 cell.setTitleLabelText(label: NSLocalizedString("Active Carbohydrates", comment: "The title of the Carbs On-Board graph"))
             case .insulinEffect:
                 break
@@ -1394,8 +1391,11 @@ final class StatusTableViewController: LoopChartsTableViewController {
 
             switch ChartRow(rawValue: indexPath.row)! {
             case .glucose:
-                return max(106, 0.37 * availableSize)
-            case .iob, .dose, .cob:
+                // The glucose chart takes all the space the insulin delivery chart and the compact rows leave.
+                return max(106, (1 - 0.21) * availableSize - 2 * compactChartRowHeight)
+            case .iob, .cob:
+                return compactChartRowHeight
+            case .dose:
                 return max(106, 0.21 * availableSize)
             case .insulinEffect:
                 return UITableView.automaticDimension
