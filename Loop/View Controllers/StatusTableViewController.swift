@@ -1391,8 +1391,8 @@ final class StatusTableViewController: LoopChartsTableViewController {
 
             switch ChartRow(rawValue: indexPath.row)! {
             case .glucose:
-                // The glucose chart takes all the space the insulin delivery chart and the compact rows leave.
-                return max(106, (1 - 0.21) * availableSize - 2 * compactChartRowHeight)
+                // About half the space the insulin delivery chart and the compact rows leave.
+                return max(106, ((1 - 0.21) * availableSize - 2 * compactChartRowHeight) / 2)
             case .iob, .cob:
                 return compactChartRowHeight
             case .dose:
