@@ -30,6 +30,8 @@ final class DynamicISFScenarioTests: LoopDataManagerTests {
         var boluses: [(age: TimeInterval, units: Double)] = []
         /// Potential carb entries get an effect, using the insulin sensitivity at their start like CarbStore.
         var entrySensitivityCarbs = false
+        /// Carbs on board absorbing after now raise glucose by the current insulin sensitivity, like CarbStore with Dynamic ISF.
+        var futureSensitivityCarbs = false
     }
 
     private let totalDailyDose40: (Date) -> DynamicISFTotalDailyDose? = { _ in
@@ -76,7 +78,14 @@ final class DynamicISFScenarioTests: LoopDataManagerTests {
         doseStore.sensitivitySchedule = sensitivityApplyingOverride
         doseStore.doseHistory = (basalDoses + bolusDoses).sorted { $0.startDate < $1.startDate }
 
-        let carbStore: MockCarbStore = setup.entrySensitivityCarbs ? EntrySensitivityCarbStore(for: setup.scenario) : MockCarbStore(for: setup.scenario)
+        let carbStore: MockCarbStore
+        if setup.entrySensitivityCarbs {
+            carbStore = EntrySensitivityCarbStore(for: setup.scenario)
+        } else if setup.futureSensitivityCarbs {
+            carbStore = FutureSensitivityCarbStore(for: setup.scenario)
+        } else {
+            carbStore = MockCarbStore(for: setup.scenario)
+        }
         carbStore.insulinSensitivitySchedule = sensitivity
         carbStore.insulinSensitivityScheduleApplyingOverrideHistory = sensitivityApplyingOverride
         carbStore.carbRatioSchedule = carbRatioSchedule
@@ -193,9 +202,12 @@ final class DynamicISFScenarioTests: LoopDataManagerTests {
 
     func testBelowTargetNeverDosesMoreThanProfile() {
         // BG 75, target 95: TDD 20 gives ratio 0.38, the hypo guard raises it to 1; TDD 60 gives 1.15.
+        // The carbs on board raise glucose by the same dynamic ISF as in the app, so they need carbs / CR either way
+        // and only the shortfall below target scales: the lower ISF takes more off the bolus, never adds to it.
         for tdd in [20.0, 60.0] {
             var dynamic = Setup(scenario: .lowAndFallingWithCOB)
             dynamic.totalDailyDose = tdd
+            dynamic.futureSensitivityCarbs = true
             var profile = dynamic
             profile.dynamicISF = false
 
@@ -205,6 +217,7 @@ final class DynamicISFScenarioTests: LoopDataManagerTests {
 
         var guarded = Setup(scenario: .lowAndFallingWithCOB)
         guarded.totalDailyDose = 20
+        guarded.futureSensitivityCarbs = true
         var profile = guarded
         profile.dynamicISF = false
         XCTAssertEqual(tempBasalRate(guarded), tempBasalRate(profile))
@@ -307,6 +320,39 @@ final class DynamicISFScenarioTests: LoopDataManagerTests {
         u200.basalRate = 0.5
 
         XCTAssertEqual(2 * bolus(u200), bolus(u100), accuracy: 1e-6)
+    }
+}
+
+/// Carb effects of carbs on board like CarbStore with Dynamic ISF: what absorbs after `insulinSensitivityForFutureAbsorption`'s
+/// date raises glucose by that sensitivity instead of the scheduled one the canned effect stands for. Without Dynamic ISF the
+/// date is not set and the canned effect is unchanged.
+private final class FutureSensitivityCarbStore: MockCarbStore {
+    override func getGlucoseEffects(start: Date, end: Date?, effectVelocities: [LoopKit.GlucoseEffectVelocity], completion: @escaping (LoopKit.CarbStoreResult<(entries: [LoopKit.StoredCarbEntry], effects: [LoopKit.GlucoseEffect])>) -> Void) {
+        super.getGlucoseEffects(start: start, end: end, effectVelocities: effectVelocities) { result in
+            let unit = HKUnit.milligramsPerDeciliter
+            guard case .success(let fetched) = result,
+                  let future = self.insulinSensitivityForFutureAbsorption,
+                  let scheduled = self.insulinSensitivityScheduleApplyingOverrideHistory?.quantity(at: future.date) else {
+                completion(result)
+                return
+            }
+            let scale = future.quantity.doubleValue(for: unit) / scheduled.doubleValue(for: unit)
+            // Keeps the canned effect bit for bit where the sensitivity is the scheduled one.
+            guard scale != 1 else {
+                completion(result)
+                return
+            }
+            let effects = fetched.effects
+            let atFutureStart = effects.last(where: { $0.startDate <= future.date })?.quantity.doubleValue(for: unit) ?? 0
+            let scaled = effects.map { effect -> GlucoseEffect in
+                guard effect.startDate > future.date else {
+                    return effect
+                }
+                let value = atFutureStart + (effect.quantity.doubleValue(for: unit) - atFutureStart) * scale
+                return GlucoseEffect(startDate: effect.startDate, quantity: HKQuantity(unit: unit, doubleValue: value))
+            }
+            completion(.success((entries: fetched.entries, effects: scaled)))
+        }
     }
 }
 
