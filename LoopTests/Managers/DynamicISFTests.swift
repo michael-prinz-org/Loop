@@ -556,7 +556,8 @@ final class DynamicISFTests: XCTestCase {
 
     func testContextInsulinEffectsUseEachDoseSensitivity() {
         let doses = [bolus(at: t0, units: 1), bolus(at: t0 + hour, units: 1)]
-        let context = makeContext(glucose: [(t0 - 5 * 60, 110), (t0 + 55 * 60, 300)], doses: doses, referenceDate: t0 + 2 * hour)
+        // Reference date after the last effect: no effect is in the future, so each dose keeps its own ISF throughout.
+        let context = makeContext(glucose: [(t0 - 5 * 60, 110), (t0 + 55 * 60, 300)], doses: doses, referenceDate: t0 + 8 * hour)
         let model = ExponentialInsulinModelPreset.rapidActingAdult
 
         let effects = context.insulinEffects(start: t0, basalDosingEnd: nil, insulinModelProvider: StaticInsulinModelProvider(model), longestEffectDuration: model.effectDuration)
@@ -565,9 +566,25 @@ final class DynamicISFTests: XCTestCase {
         XCTAssertEqual(effects.last?.quantity.doubleValue(for: .milligramsPerDeciliter) ?? 0, -(51.2009564977596 + 50 / 1.2), accuracy: 1e-6)
     }
 
+    func testContextInsulinEffectsUseCurrentSensitivityAfterReferenceDate() {
+        // The bolus at t0 has BG 110 (51.20); at the reference date BG is 300 (50 / 1.2).
+        let context = makeContext(glucose: [(t0 - 5 * 60, 110), (t0 + hour, 300)], doses: [bolus(at: t0, units: 1)], referenceDate: t0 + hour)
+        let model = ExponentialInsulinModelPreset.rapidActingAdult
+
+        let effects = context.insulinEffects(start: t0, basalDosingEnd: nil, insulinModelProvider: StaticInsulinModelProvider(model), longestEffectDuration: model.effectDuration)
+
+        // Up to the reference date the bolus acts with its own 51.20; the part still to come acts with the current 50 / 1.2.
+        let atReference = effects.first { $0.startDate == t0 + hour }?.quantity.doubleValue(for: .milligramsPerDeciliter) ?? 0
+        let absorbed = -atReference / 51.2009564977596
+        XCTAssertGreaterThan(absorbed, 0)
+        XCTAssertLessThan(absorbed, 1)
+        XCTAssertEqual(effects.last?.quantity.doubleValue(for: .milligramsPerDeciliter) ?? 0, atReference - (1 - absorbed) * 50 / 1.2, accuracy: 1e-6)
+    }
+
     func testContextInsulinEffectsIncludeSuspendedBasal() {
         let suspend = DoseEntry(type: .suspend, startDate: t0, endDate: t0 + hour, value: 0, unit: .unitsPerHour, scheduledBasalRate: HKQuantity(unit: DoseEntry.unitsPerHour, doubleValue: 1))
-        let context = makeContext(glucose: [(t0 - 5 * 60, 110)], doses: [suspend], referenceDate: t0 + 2 * hour)
+        // Reference date after the last effect, so the suspend keeps its own ISF throughout.
+        let context = makeContext(glucose: [(t0 - 5 * 60, 110)], doses: [suspend], referenceDate: t0 + 8 * hour)
         let model = ExponentialInsulinModelPreset.rapidActingAdult
 
         let effects = context.insulinEffects(start: t0, basalDosingEnd: nil, insulinModelProvider: StaticInsulinModelProvider(model), longestEffectDuration: model.effectDuration)

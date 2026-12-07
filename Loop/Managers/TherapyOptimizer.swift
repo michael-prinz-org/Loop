@@ -707,6 +707,7 @@ enum TherapyOptimizerEngine {
         let firstRawKey = rawByKey.keys.min()
         let isPreserved = { (summary: TherapyOptimizerDaySummary) in firstRawKey.map { key(summary.day) < $0 } ?? true }
         let preserved = state.summaries.filter(isPreserved)
+        let preservedKeys = Set(preserved.map { key($0.day) })
         state.summaries = preserved
         // Days stored before overrides were stored rely on those still recorded.
         let overrides = rawDays.flatMap { $0.overrides ?? [] } + state.overrideIntervals
@@ -721,9 +722,11 @@ enum TherapyOptimizerEngine {
             if let raw = rawByKey[key(day)] {
                 ingest(raw.intervals, scheduledBasal: { raw.scheduledBasal(at: $0, calendar: calendar) }, overrides: overrides, into: &state)
                 ingest(raw.meals, into: &state)
-                // Back-attribution must not add to preserved days again on every replay.
-                state.summaries.removeAll(where: isPreserved)
+                // Back-attribution must not add to preserved days again on every replay; a day before the first
+                // stored day that had no summary keeps it, like in live processing.
+                state.summaries.removeAll { preservedKeys.contains(key($0.day)) }
                 state.summaries.insert(contentsOf: preserved, at: 0)
+                state.summaries.sort { $0.day < $1.day }
             }
             guard let next = calendar.date(byAdding: .day, value: 1, to: day) else { break }
             day = next
