@@ -71,20 +71,6 @@ extension StatusChartsManager {
         return chart(atIndex: ChartIndex.glucose.rawValue, frame: frame)
     }
 
-    /// The dates whose glucose and prediction the glucose chart's y-axis covers; nil covers all.
-    var glucoseYAxisDateRange: ClosedRange<Date>? {
-        get {
-            return glucose.yAxisDateRange
-        }
-        set {
-            guard newValue != glucose.yAxisDateRange else {
-                return
-            }
-            glucose.yAxisDateRange = newValue
-            invalidateChart(atIndex: ChartIndex.glucose.rawValue)
-        }
-    }
-
     var targetGlucoseSchedule: GlucoseRangeSchedule? {
         get {
             return glucose.targetGlucoseSchedule

@@ -488,8 +488,6 @@ final class StatusTableViewController: LoopChartsTableViewController {
         let chart: Chart?
         switch row {
         case .glucose:
-            // The glucose scale fits the hours in view; `chartDidEndScrolling` regenerates it for the hours scrolled to.
-            statusCharts.glucoseYAxisDateRange = leadingDate...leadingDate.addingTimeInterval(.hours(chartVisibleHours))
             chart = statusCharts.glucoseChart(withFrame: contentFrame)
         case .dose:
             chart = statusCharts.doseChart(withFrame: contentFrame)
@@ -517,20 +515,8 @@ final class StatusTableViewController: LoopChartsTableViewController {
                 other.setContentOffsetX(offsetX)
             }
         }
-        view.didEndScrolling = { [weak self] in
-            self?.chartDidEndScrolling()
-        }
         chartScrollViews.add(view)
         return view
-    }
-
-    /// Regenerates the glucose chart so its scale fits the hours scrolled to.
-    private func chartDidEndScrolling() {
-        // After the scroll view's delegate callback returns, since the reload replaces that scroll view.
-        DispatchQueue.main.async {
-            let glucoseRow = IndexPath(row: ChartRow.glucose.rawValue, section: Section.charts.rawValue)
-            (self.tableView.cellForRow(at: glucoseRow) as? ChartTableViewCell)?.reloadChart()
-        }
     }
 
     /// Dragging the value highlight must not scroll the charts.
@@ -2622,19 +2608,6 @@ private final class ScrollableChartView: UIView, UIScrollViewDelegate {
             return
         }
         didScroll?(scrollView.contentOffset.x)
-    }
-
-    /// The user's scroll came to rest.
-    var didEndScrolling: (() -> Void)?
-
-    func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
-        if !decelerate {
-            didEndScrolling?()
-        }
-    }
-
-    func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
-        didEndScrolling?()
     }
 
     override func layoutSubviews() {
