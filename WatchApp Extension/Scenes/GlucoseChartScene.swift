@@ -113,7 +113,6 @@ class GlucoseChartScene: SKScene {
     private var minBGLabel: SKLabelNode!
     private var nodes: [Int: SKSpriteNode] = [:]
     private var predictedPathNodes: [SKShapeNode] = []
-    private var historicalPathNodes: [SKShapeNode] = []
 
     private var needsUpdate = true
     private var shouldAnimatePredictionPath = false
@@ -297,25 +296,7 @@ class GlucoseChartScene: SKScene {
             plotOverride(override, pushingStartTo: data.activePreMealOverride?.scheduledEndDate, extendingToChartEnd: data.activePreMealOverride == nil)
         }
 
-        historicalPathNodes.forEach { $0.removeFromParent() }
-        historicalPathNodes.removeAll()
         let historicalGlucose = data.historicalGlucose?.filter { scaler.dates.contains($0.startDate) } ?? []
-
-        if historicalGlucose.count > 1 {
-            for index in 1..<historicalGlucose.count {
-                let previous = historicalGlucose[index - 1]
-                let current = historicalGlucose[index]
-                let historicalPath = CGMutablePath()
-                historicalPath.move(to: scaler.point(previous.startDate, previous.quantity.doubleValue(for: unit)))
-                historicalPath.addLine(to: scaler.point(current.startDate, current.quantity.doubleValue(for: unit)))
-                let historicalPathNode = SKShapeNode(path: historicalPath)
-                historicalPathNode.strokeColor = data.glucoseSettings.glucoseDisplayTier(for: current.quantity).chartColor
-                historicalPathNode.lineWidth = 1
-                historicalPathNode.zPosition = NodePlane.lines.zPosition
-                addChild(historicalPathNode)
-                historicalPathNodes.append(historicalPathNode)
-            }
-        }
 
         historicalGlucose.forEach {
             let center = scaler.point($0.startDate, $0.quantity.doubleValue(for: unit))

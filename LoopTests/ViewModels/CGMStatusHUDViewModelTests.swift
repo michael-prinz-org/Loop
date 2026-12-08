@@ -8,6 +8,7 @@
 
 import XCTest
 import HealthKit
+import LoopCore
 import LoopKit
 @testable import LoopUI
 
@@ -315,6 +316,43 @@ class CGMStatusHUDViewModelTests: XCTestCase {
         // check that the status highlight is displayed
         XCTAssertEqual(viewModel.statusHighlight as! TestStatusHighlight, statusHighlight2)
         XCTAssertNil(viewModel.manualGlucoseTrendIconOverride)
+    }
+
+    func testGlucoseValueColorFollowsDisplayRange() {
+        let range = GlucoseDisplayRange(urgentLow: 54, low: 70, high: 180, urgentHigh: 250)
+        func color(_ value: Double, _ category: GlucoseRangeCategory? = nil, unit: HKUnit = .milligramsPerDeciliter) -> UIColor {
+            CGMStatusHUDViewModel.glucoseValueColor(value, unit: unit, rangeCategory: category, displayRange: range)
+        }
+
+        XCTAssertEqual(color(50), .systemRed)
+        XCTAssertEqual(color(60), .systemOrange)
+        XCTAssertEqual(color(120), .systemGreen)
+        XCTAssertEqual(color(200), .systemOrange)
+        XCTAssertEqual(color(300), .systemRed)
+        XCTAssertEqual(color(16.7, unit: .millimolesPerLiter), .systemRed)
+        // The CGM's own category no longer decides the colour...
+        XCTAssertEqual(color(120, .high), .systemGreen)
+        // ...except outside the sensor's range, where LOW and HIGH are urgent
+        XCTAssertEqual(color(40, .belowRange), .systemRed)
+        XCTAssertEqual(color(400, .aboveRange), .systemRed)
+    }
+
+    func testGlucoseValueColorWithoutDisplayRangeUsesCGMCategory() {
+        XCTAssertEqual(CGMStatusHUDViewModel.glucoseValueColor(120, unit: .milligramsPerDeciliter, rangeCategory: .high, displayRange: nil), GlucoseRangeCategory.high.glucoseColor)
+        XCTAssertEqual(CGMStatusHUDViewModel.glucoseValueColor(120, unit: .milligramsPerDeciliter, rangeCategory: nil, displayRange: nil), .label)
+    }
+
+    func testSetGlucoseQuantityUsesDisplayRange() {
+        viewModel.setGlucoseQuantity(300,
+                                     at: Date(),
+                                     unit: .milligramsPerDeciliter,
+                                     staleGlucoseAge: .minutes(15),
+                                     glucoseDisplay: nil,
+                                     wasUserEntered: false,
+                                     isDisplayOnly: false,
+                                     glucoseDisplayRange: GlucoseDisplayRange(urgentLow: 54, low: 70, high: 180, urgentHigh: 250))
+
+        XCTAssertEqual(viewModel.glucoseValueTintColor, .systemRed)
     }
 }
 

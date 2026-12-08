@@ -286,6 +286,8 @@ class StatusViewController: UIViewController, NCWidgetProviding {
                 return
             }
 
+            let glucoseDisplayRange = UserDefaults.appGroup?.glucoseDisplayRange ?? GlucoseDisplayRange()
+
             if let lastGlucose = glucose.last {
                 self.hudView.cgmStatusHUD.setGlucoseQuantity(
                     lastGlucose.quantity.doubleValue(for: unit),
@@ -294,11 +296,13 @@ class StatusViewController: UIViewController, NCWidgetProviding {
                     staleGlucoseAge: LoopCoreConstants.inputDataRecencyInterval,
                     glucoseDisplay: context.glucoseDisplay,
                     wasUserEntered: lastGlucose.wasUserEntered,
-                    isDisplayOnly: lastGlucose.isDisplayOnly
+                    isDisplayOnly: lastGlucose.isDisplayOnly,
+                    glucoseDisplayRange: glucoseDisplayRange
                 )
             }
 
             // Charts
+            self.charts.predictedGlucose.glucoseColor = glucoseDisplayRange.chartColor(for:)
             self.charts.predictedGlucose.glucoseUnit = unit
             self.charts.predictedGlucose.setGlucoseValues(glucose)
 

@@ -39,15 +39,13 @@ public struct GlucoseActivityAttributes: ActivityAttributes {
         public let predicatedStartDate: Date?
         public let predicatedInterval: TimeInterval?
         public let yAxisMarks: [Double]
+
+        // Colours glucose as on the phone and the watch
+        public let glucoseDisplayRange: GlucoseDisplayRange
     }
-    
+
     public let mode: LiveActivityMode
     public let addPredictiveLine: Bool
-    public let useLimits: Bool
-    public let upperLimitChartMmol: Double
-    public let lowerLimitChartMmol: Double
-    public let upperLimitChartMg: Double
-    public let lowerLimitChartMg: Double
 }
 
 public struct Preset: Codable, Hashable {

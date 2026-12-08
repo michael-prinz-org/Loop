@@ -7,6 +7,7 @@
 //
 
 import HealthKit
+import LoopCore
 import LoopKit
 
 public class CGMStatusHUDViewModel {
@@ -121,19 +122,20 @@ public class CGMStatusHUDViewModel {
                             staleGlucoseAge: TimeInterval,
                             glucoseDisplay: GlucoseDisplayable?,
                             wasUserEntered: Bool,
-                            isDisplayOnly: Bool)
+                            isDisplayOnly: Bool,
+                            glucoseDisplayRange: GlucoseDisplayRange? = nil)
     {
         var accessibilityStrings = [String]()
-        
+
         // reset state
         manualGlucoseTrendIconOverride = nil
         trend = nil
-        
+
         let time = timeFormatter.string(from: glucoseStartDate)
 
         isStaleAt = glucoseStartDate.addingTimeInterval(staleGlucoseAge)
 
-        glucoseValueTintColor = glucoseDisplay?.glucoseRangeCategory?.glucoseColor ?? .label
+        glucoseValueTintColor = Self.glucoseValueColor(glucoseQuantity, unit: unit, rangeCategory: glucoseDisplay?.glucoseRangeCategory, displayRange: glucoseDisplayRange)
         
         let numberFormatter = NumberFormatter.glucoseFormatter(for: unit)
         if let valueString = numberFormatter.string(from: glucoseQuantity) {
@@ -174,6 +176,21 @@ public class CGMStatusHUDViewModel {
                 
         unitsString = unit.localizedShortUnitString
         accessibilityString = accessibilityStrings.joined(separator: ", ")
+    }
+
+    /// With a display range the value takes its tier colour, as on the Apple Watch; LOW and HIGH (outside the
+    /// sensor's range) are always urgent. Without one, the CGM's range category decides, as before.
+    static func glucoseValueColor(_ glucoseQuantity: Double, unit: HKUnit, rangeCategory: GlucoseRangeCategory?, displayRange: GlucoseDisplayRange?) -> UIColor {
+        guard let displayRange else {
+            return rangeCategory?.glucoseColor ?? .label
+        }
+
+        switch rangeCategory {
+        case .belowRange, .aboveRange:
+            return GlucoseDisplayTier.urgent.color
+        default:
+            return displayRange.tier(for: HKQuantity(unit: unit, doubleValue: glucoseQuantity)).color
+        }
     }
 
     func displayStaleGlucoseValue() {

@@ -8,6 +8,7 @@
 
 import UIKit
 import HealthKit
+import LoopCore
 import LoopKit
 import LoopKitUI
 
@@ -113,7 +114,8 @@ public final class CGMStatusHUDView: DeviceStatusHUDView, NibLoadable {
                                    staleGlucoseAge: TimeInterval,
                                    glucoseDisplay: GlucoseDisplayable?,
                                    wasUserEntered: Bool,
-                                   isDisplayOnly: Bool)
+                                   isDisplayOnly: Bool,
+                                   glucoseDisplayRange: GlucoseDisplayRange? = nil)
     {
         viewModel.setGlucoseQuantity(glucoseQuantity,
                                      at: glucoseStartDate,
@@ -121,7 +123,8 @@ public final class CGMStatusHUDView: DeviceStatusHUDView, NibLoadable {
                                      staleGlucoseAge: staleGlucoseAge,
                                      glucoseDisplay: glucoseDisplay,
                                      wasUserEntered: wasUserEntered,
-                                     isDisplayOnly: isDisplayOnly)
+                                     isDisplayOnly: isDisplayOnly,
+                                     glucoseDisplayRange: glucoseDisplayRange)
         
         updateDisplay()
     }

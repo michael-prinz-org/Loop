@@ -7,21 +7,21 @@
 //
 
 import Foundation
+import HealthKit
+import LoopCore
+import LoopKit
+import LoopUI
 import SwiftUI
 import Charts
 
 @available(iOS 16.2, *)
 struct ChartView: View {
     private let glucoseSampleData: [ChartValues]
-    private let predicatedData: [ChartValues]
+    private let hasPrediction: Bool
+    private let predictionRuns: [GlucoseLineRun<ChartValues, GlucoseDisplayTier>]
     private let glucoseRanges: [GlucoseRangeValue]
     private let preset: Preset?
     private let yAxisMarks: [Double]
-    private let colorGradient: LinearGradient
-
-    private static let colorInRange = Color.green
-    private static let colorBelowRange = Color.red
-    private static let colorAboveRange = Color.orange
 
     // Infer chartable increment from yAxisMarks: mmol/L values are always below 40, mg/dL above 54.
     private var chartableIncrement: Double { (yAxisMarks.max() ?? 100) < 40 ? 1.0/25.0 : 1.0 }
@@ -33,74 +33,42 @@ struct ChartView: View {
         return (minValue - 3 * chartableIncrement, maxValue + 3 * chartableIncrement)
     }
 
-    init(glucoseSamples: [GlucoseSampleAttributes], predicatedGlucose: [Double], predicatedStartDate: Date?, predicatedInterval: TimeInterval?, useLimits: Bool, lowerLimit: Double, upperLimit: Double, glucoseRanges: [GlucoseRangeValue], preset: Preset?, yAxisMarks: [Double]) {
-        self.glucoseSampleData = ChartValues.convert(data: glucoseSamples, useLimits: useLimits, lowerLimit: lowerLimit, upperLimit: upperLimit)
-        self.predicatedData = ChartValues.convert(
+    init(glucoseSamples: [GlucoseSampleAttributes], predicatedGlucose: [Double], predicatedStartDate: Date?, predicatedInterval: TimeInterval?, glucoseDisplayRange: GlucoseDisplayRange, isMmol: Bool, glucoseRanges: [GlucoseRangeValue], preset: Preset?, yAxisMarks: [Double]) {
+        let tier = ChartView.tier(glucoseDisplayRange: glucoseDisplayRange, isMmol: isMmol)
+        self.glucoseSampleData = ChartValues.convert(data: glucoseSamples, tier: tier)
+        let predicatedData = ChartValues.convert(
             data: predicatedGlucose,
             startDate: predicatedStartDate ?? Date.now,
             interval: predicatedInterval ?? .minutes(5),
-            useLimits: useLimits,
-            lowerLimit: lowerLimit,
-            upperLimit: upperLimit
+            tier: tier
         )
-        self.colorGradient = ChartView.getGradient(useLimits: useLimits, lowerLimit: lowerLimit, upperLimit: upperLimit, lowestValue: predicatedGlucose.min() ?? 1, highestValue: predicatedGlucose.max() ?? 1)
+        self.hasPrediction = !predicatedData.isEmpty
+        self.predictionRuns = GlucoseLine.runs(of: predicatedData, style: \.tier)
         self.preset = preset
         self.glucoseRanges = glucoseRanges
         self.yAxisMarks = yAxisMarks
-    }
-    
-    init(glucoseSamples: [GlucoseSampleAttributes], useLimits: Bool, lowerLimit: Double, upperLimit: Double, glucoseRanges: [GlucoseRangeValue], preset: Preset?, yAxisMarks: [Double]) {
-        self.glucoseSampleData = ChartValues.convert(data: glucoseSamples, useLimits: useLimits, lowerLimit: lowerLimit, upperLimit: upperLimit)
-        self.predicatedData = []
-        self.preset = preset
-        self.glucoseRanges = glucoseRanges
-        self.yAxisMarks = yAxisMarks
-        self.colorGradient = LinearGradient(colors: [], startPoint: .bottom, endPoint: .top)
     }
 
-    private static func getGradient(useLimits: Bool, lowerLimit: Double, upperLimit: Double, lowestValue: Double, highestValue: Double) -> LinearGradient {
-    
-        var stops: [Gradient.Stop] = [Gradient.Stop(color: Color("glucose"), location: 0)]
-        if useLimits {
-            // For applying a color gradient to line data, the range of the plotted
-            // data maps to the space 0 to 1 for setting gradient stops, so normalize:
-            // Normalize the transition points to 0-1 space of the plotted range:
-            let lowerStop = (lowerLimit - lowestValue) / (highestValue - lowestValue)
-            let upperStop = (upperLimit - lowestValue) / (highestValue - lowestValue)
-            // Build up a set of stops, only using those in the 0-1 range:
-            stops = []
-            var stopColor: Color
-            // Get the color for glucose at the minimum of the line:
-            if lowestValue < lowerLimit {
-                stopColor = colorBelowRange
-            } else if lowestValue < upperLimit {
-                stopColor = colorInRange
-            } else {
-                stopColor = colorAboveRange
-            }
-            stops.append(Gradient.Stop(color: stopColor, location: 0))
-            // Add the transition stops if they are in the visible range:
-            if lowerStop > 0, lowerStop < 1 {
-                stops.append(Gradient.Stop(color: colorBelowRange, location: lowerStop))
-                stops.append(Gradient.Stop(color: colorInRange, location: lowerStop + 0.01))
-            }
-            if upperStop > 0, upperStop < 1 {
-                stops.append(Gradient.Stop(color: colorInRange, location: upperStop))
-                stops.append(Gradient.Stop(color: colorAboveRange, location: upperStop + 0.01))
-            }
-            
-        }
-        return LinearGradient(
-            gradient: Gradient(stops: stops),
-            startPoint: .bottom,
-            endPoint: .top
-        )
+    init(glucoseSamples: [GlucoseSampleAttributes], glucoseDisplayRange: GlucoseDisplayRange, isMmol: Bool, glucoseRanges: [GlucoseRangeValue], preset: Preset?, yAxisMarks: [Double]) {
+        let tier = ChartView.tier(glucoseDisplayRange: glucoseDisplayRange, isMmol: isMmol)
+        self.glucoseSampleData = ChartValues.convert(data: glucoseSamples, tier: tier)
+        self.hasPrediction = false
+        self.predictionRuns = []
+        self.preset = preset
+        self.glucoseRanges = glucoseRanges
+        self.yAxisMarks = yAxisMarks
     }
-    
+
+    /// The tier of a value in the activity's display unit.
+    private static func tier(glucoseDisplayRange: GlucoseDisplayRange, isMmol: Bool) -> (Double) -> GlucoseDisplayTier {
+        let unit: HKUnit = isMmol ? .millimolesPerLiter : .milligramsPerDeciliter
+        return { glucoseDisplayRange.tier(for: HKQuantity(unit: unit, doubleValue: $0)) }
+    }
+
     var body: some View {
         ZStack(alignment: Alignment(horizontal: .trailing, vertical: .top)){
             Chart {
-                if let preset = self.preset, (preset.minValue > 0 || preset.maxValue > 0), predicatedData.count > 0, preset.endDate > Date.now.addingTimeInterval(.hours(-6)) {
+                if let preset = self.preset, (preset.minValue > 0 || preset.maxValue > 0), hasPrediction, preset.endDate > Date.now.addingTimeInterval(.hours(-6)) {
                     let (presetMin, presetMax) = adjustedRange(min: preset.minValue, max: preset.maxValue)
                     RectangleMark(
                         xStart: .value("Start", preset.startDate),
@@ -111,7 +79,7 @@ struct ChartView: View {
                     .foregroundStyle(.primary)
                     .opacity(0.6)
                 }
-                
+
                 ForEach(glucoseRanges) { item in
                     let (rangeMin, rangeMax) = adjustedRange(min: item.minValue, max: item.maxValue)
                     RectangleMark(
@@ -123,29 +91,27 @@ struct ChartView: View {
                     .foregroundStyle(.primary)
                     .opacity(item.isOverride ? 0.6 : 0.3)
                 }
-                
+
                 ForEach(glucoseSampleData) { item in
                     PointMark (x: .value("Date", item.x),
                                y: .value("Glucose level", item.y)
                     )
                     .symbolSize(10)
-                    .foregroundStyle(by: .value("Color", item.color))
+                    .foregroundStyle(Color(uiColor: item.tier.chartColor))
                 }
-                
-                ForEach(predicatedData) { item in
-                    LineMark (x: .value("Date", item.x),
-                              y: .value("Glucose level", item.y)
-                    )
-                    .lineStyle(StrokeStyle(lineWidth: 2, dash: [6, 5]))
-                    .foregroundStyle(colorGradient)
+
+                // Each stretch of the prediction in the colour of its later value, as on the watch
+                ForEach(Array(predictionRuns.enumerated()), id: \.offset) { index, run in
+                    ForEach(run.elements) { item in
+                        LineMark (x: .value("Date", item.x),
+                                  y: .value("Glucose level", item.y),
+                                  series: .value("Prediction", index)
+                        )
+                        .lineStyle(StrokeStyle(lineWidth: 2, dash: [6, 5]))
+                        .foregroundStyle(Color(uiColor: run.style.chartColor))
+                    }
                 }
             }
-            .chartForegroundStyleScale([
-                "Good": Self.colorInRange,
-                "High": Self.colorAboveRange,
-                "Low": Self.colorBelowRange,
-                "Default": Color("glucose")
-            ])
             .chartPlotStyle { plotContent in
                 plotContent.background(.cyan.opacity(0.15))
             }
@@ -169,7 +135,7 @@ struct ChartView: View {
                         .foregroundStyle(Color.primary)
                 }
             }
-            
+
             if let preset = self.preset, preset.endDate > Date.now {
                 Text(preset.title)
                     .font(.footnote)
@@ -184,16 +150,16 @@ struct ChartValues: Identifiable {
     public let id: UUID
     public let x: Date
     public let y: Double
-    public let color: String
-    
-    init(x: Date, y: Double, color: String) {
+    public let tier: GlucoseDisplayTier
+
+    init(x: Date, y: Double, tier: GlucoseDisplayTier) {
         self.id = UUID()
         self.x = x
         self.y = y
-        self.color = color
+        self.tier = tier
     }
-    
-    static func convert(data: [Double], startDate: Date, interval: TimeInterval, useLimits: Bool, lowerLimit: Double, upperLimit: Double) -> [ChartValues] {
+
+    static func convert(data: [Double], startDate: Date, interval: TimeInterval, tier: (Double) -> GlucoseDisplayTier) -> [ChartValues] {
         let cutoff = adjustedChartEnd(startDate.addingTimeInterval(.hours(4)))
 
         return data.enumerated().filter { (index, item) in
@@ -202,7 +168,7 @@ struct ChartValues: Identifiable {
             return ChartValues(
                 x: startDate.addingTimeInterval(interval * Double(index)),
                 y: item,
-                color: "Default" // Color is handled by the gradient
+                tier: tier(item)
             )
         }
     }
@@ -213,14 +179,10 @@ struct ChartValues: Identifiable {
         let startOfHour = Calendar.current.dateInterval(of: .hour, for: date)!.start
         return startOfHour.addingTimeInterval(.minutes(30))
     }
-    
-    static func convert(data: [GlucoseSampleAttributes], useLimits: Bool, lowerLimit: Double, upperLimit: Double) -> [ChartValues] {
+
+    static func convert(data: [GlucoseSampleAttributes], tier: (Double) -> GlucoseDisplayTier) -> [ChartValues] {
         return data.map { item in
-            return ChartValues(
-                x: item.x,
-                y: item.y,
-                color: !useLimits ? "Default" : item.y < lowerLimit ? "Low" : item.y > upperLimit ? "High" : "Good"
-            )
+            return ChartValues(x: item.x, y: item.y, tier: tier(item.y))
         }
     }
 }

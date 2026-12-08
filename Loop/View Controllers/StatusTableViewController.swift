@@ -705,6 +705,8 @@ final class StatusTableViewController: LoopChartsTableViewController {
             /// Update the chart data
 
             // Glucose
+            let glucoseDisplayRange = self.deviceManager.loopManager.settings.glucoseDisplayRange
+            self.statusCharts.glucose.glucoseColor = glucoseDisplayRange.chartColor(for:)
             if let glucoseSamples = glucoseSamples {
                 self.statusCharts.setGlucoseValues(glucoseSamples)
             }
@@ -777,7 +779,8 @@ final class StatusTableViewController: LoopChartsTableViewController {
                                                             staleGlucoseAge: LoopCoreConstants.inputDataRecencyInterval,
                                                             glucoseDisplay: self.deviceManager.glucoseDisplay(for: glucose),
                                                             wasUserEntered: glucose.wasUserEntered,
-                                                            isDisplayOnly: glucose.isDisplayOnly)
+                                                            isDisplayOnly: glucose.isDisplayOnly,
+                                                            glucoseDisplayRange: glucoseDisplayRange)
                 }
                 hudView.cgmStatusHUD.presentStatusHighlight(self.deviceManager.cgmStatusHighlight)
                 hudView.cgmStatusHUD.presentStatusBadge(self.deviceManager.cgmStatusBadge)

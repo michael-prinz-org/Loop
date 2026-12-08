@@ -731,7 +731,7 @@ struct GlucoseRangeCard: View {
         return VStack(alignment: .leading, spacing: 10) {
             Text(NSLocalizedString("Glucose Range", comment: "Title text for the glucose range editor"))
                 .font(.headline)
-            DescriptiveText(label: NSLocalizedString("These thresholds colour glucose values on the Apple Watch complication and chart. They do not change dosing.", comment: "Descriptive text for general glucose range"))
+            DescriptiveText(label: NSLocalizedString("These thresholds colour glucose values in every glucose chart, the current glucose, the Live Activity and on the Apple Watch. They do not change dosing.", comment: "Descriptive text for general glucose range"))
             Divider()
             row(NSLocalizedString("Urgent Low", comment: "Glucose display range threshold label"), keyPath: \.urgentLow, from: bounds.lowerBound, through: range.low - step)
             Divider()

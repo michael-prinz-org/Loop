@@ -330,6 +330,7 @@ final class ManualEntryDoseViewModel: ObservableObject {
         glucoseUnit = delegate.preferredGlucoseUnit
 
         targetGlucoseSchedule = delegate.settings.glucoseTargetRangeSchedule
+        (chartManager.charts.first as? PredictedGlucoseChart)?.glucoseColor = delegate.settings.glucoseDisplayRange.chartColor(for:)
         scheduleOverride = delegate.settings.scheduleOverride
 
         if preMealOverride?.hasFinished() == true {

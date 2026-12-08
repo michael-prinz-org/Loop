@@ -400,8 +400,8 @@ public enum InsulinEffectLevel: Int, Comparable {
     }
 }
 
-/// The four thresholds, in mg/dL, that colour glucose values on the watch complication.
-public struct GlucoseDisplayRange: Equatable {
+/// The four thresholds, in mg/dL, that colour glucose values on the phone, the watch and the Live Activity.
+public struct GlucoseDisplayRange: Codable, Hashable {
     public var urgentLow: Double
     public var low: Double
     public var high: Double

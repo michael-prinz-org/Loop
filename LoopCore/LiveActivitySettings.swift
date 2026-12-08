@@ -82,73 +82,39 @@ public struct LiveActivitySettings: Codable, Equatable {
     public var enabled: Bool
     public var mode: LiveActivityMode
     public var addPredictiveLine: Bool
-    public var useLimits: Bool
-    public var upperLimitChartMmol: Double
-    public var lowerLimitChartMmol: Double
-    public var upperLimitChartMg: Double
-    public var lowerLimitChartMg: Double
     public var bottomRowConfiguration: [BottomRowConfiguration]
-    
+
+    // Glucose colours follow the glucose range in the therapy settings; earlier versions also stored
+    // useLimits and their own chart limits here, which are now ignored.
     private enum CodingKeys: String, CodingKey {
         case enabled
         case mode
         case addPredictiveLine
         case bottomRowConfiguration
-        case useLimits
-        case upperLimitChartMmol
-        case lowerLimitChartMmol
-        case upperLimitChartMg
-        case lowerLimitChartMg
     }
-    
-    private static let defaultUpperLimitMmol = Double(10)
-    private static let defaultLowerLimitMmol = Double(4)
-    private static let defaultUpperLimitMg = Double(180)
-    private static let defaultLowerLimitMg = Double(72)
-    
+
     public init(from decoder:Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
 
         self.enabled = try values.decode(Bool.self, forKey: .enabled)
         self.mode = try values.decodeIfPresent(LiveActivityMode.self, forKey: .mode) ?? .large
         self.addPredictiveLine = try values.decode(Bool.self, forKey: .addPredictiveLine)
-        self.useLimits = try values.decode(Bool.self, forKey: .useLimits)
-        self.upperLimitChartMmol = try values.decode(Double?.self, forKey: .upperLimitChartMmol) ?? LiveActivitySettings.defaultUpperLimitMmol
-        self.lowerLimitChartMmol = try values.decode(Double?.self, forKey: .lowerLimitChartMmol) ?? LiveActivitySettings.defaultLowerLimitMmol
-        self.upperLimitChartMg = try values.decode(Double?.self, forKey: .upperLimitChartMg) ?? LiveActivitySettings.defaultUpperLimitMg
-        self.lowerLimitChartMg = try values.decode(Double?.self, forKey: .lowerLimitChartMg) ?? LiveActivitySettings.defaultLowerLimitMg
         self.bottomRowConfiguration = try values.decode([BottomRowConfiguration].self, forKey: .bottomRowConfiguration)
     }
-    
+
     public init() {
         self.enabled = true
         self.mode = .large
         self.addPredictiveLine = true
-        self.useLimits = true
-        self.upperLimitChartMmol = LiveActivitySettings.defaultUpperLimitMmol
-        self.lowerLimitChartMmol = LiveActivitySettings.defaultLowerLimitMmol
-        self.upperLimitChartMg = LiveActivitySettings.defaultUpperLimitMg
-        self.lowerLimitChartMg = LiveActivitySettings.defaultLowerLimitMg
         self.bottomRowConfiguration = BottomRowConfiguration.defaults
     }
-    
+
     public static func == (lhs: LiveActivitySettings, rhs: LiveActivitySettings) -> Bool {
         return lhs.addPredictiveLine == rhs.addPredictiveLine &&
-            lhs.mode == rhs.mode &&
-            lhs.useLimits == rhs.useLimits &&
-            lhs.lowerLimitChartMmol == rhs.lowerLimitChartMmol &&
-            lhs.upperLimitChartMmol == rhs.upperLimitChartMmol &&
-            lhs.lowerLimitChartMg == rhs.lowerLimitChartMg &&
-            lhs.upperLimitChartMg == rhs.upperLimitChartMg
+            lhs.mode == rhs.mode
     }
-    
+
     public static func != (lhs: LiveActivitySettings, rhs: LiveActivitySettings) -> Bool {
-        return lhs.addPredictiveLine != rhs.addPredictiveLine ||
-            lhs.mode != rhs.mode ||
-            lhs.useLimits != rhs.useLimits ||
-            lhs.lowerLimitChartMmol != rhs.lowerLimitChartMmol ||
-            lhs.upperLimitChartMmol != rhs.upperLimitChartMmol ||
-            lhs.lowerLimitChartMg != rhs.lowerLimitChartMg ||
-            lhs.upperLimitChartMg != rhs.upperLimitChartMg
+        return !(lhs == rhs)
     }
 }

@@ -225,4 +225,28 @@ class LoopSettingsTests: XCTestCase {
         XCTAssertEqual(GlucoseTrend.upUp.displayTier, .urgent)
         XCTAssertEqual(GlucoseTrend.downDownDown.displayTier, .urgent)
     }
+
+    func testGlucoseDisplayRangeCodableRoundTrip() throws {
+        let range = GlucoseDisplayRange(urgentLow: 60, low: 80, high: 160, urgentHigh: 300)
+        let restored = try JSONDecoder().decode(GlucoseDisplayRange.self, from: JSONEncoder().encode(range))
+        XCTAssertEqual(restored, range)
+    }
+
+    func testLiveActivitySettingsDecodeIgnoresFormerColourLimits() throws {
+        var settings = LiveActivitySettings()
+        settings.mode = .small
+        settings.addPredictiveLine = false
+
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(settings)) as? [String: Any])
+        json["useLimits"] = true
+        json["upperLimitChartMg"] = 200.0
+        json["lowerLimitChartMg"] = 70.0
+        json["upperLimitChartMmol"] = 11.0
+        json["lowerLimitChartMmol"] = 3.9
+
+        let restored = try JSONDecoder().decode(LiveActivitySettings.self, from: JSONSerialization.data(withJSONObject: json))
+        XCTAssertTrue(restored.enabled)
+        XCTAssertEqual(restored.mode, .small)
+        XCTAssertFalse(restored.addPredictiveLine)
+    }
 }

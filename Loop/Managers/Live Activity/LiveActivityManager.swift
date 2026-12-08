@@ -198,7 +198,8 @@ class LiveActivityManager : LiveActivityManagerProxy {
                 predicatedGlucose: predicatedGlucose,
                 predicatedStartDate: statusContext?.predictedGlucose?.startDate,
                 predicatedInterval: statusContext?.predictedGlucose?.interval,
-                yAxisMarks: chartYAxis
+                yAxisMarks: chartYAxis,
+                glucoseDisplayRange: self.loopSettings.glucoseDisplayRange
             )
             
             await self.activity?.update(ActivityContent(
@@ -274,12 +275,7 @@ class LiveActivityManager : LiveActivityManagerProxy {
                 self.activity = try Activity.request(
                     attributes: GlucoseActivityAttributes(
                         mode: self.settings.mode,
-                        addPredictiveLine: self.settings.addPredictiveLine,
-                        useLimits: self.settings.useLimits,
-                        upperLimitChartMmol: self.settings.upperLimitChartMmol,
-                        lowerLimitChartMmol: self.settings.lowerLimitChartMmol,
-                        upperLimitChartMg: self.settings.upperLimitChartMg,
-                        lowerLimitChartMg: self.settings.lowerLimitChartMg
+                        addPredictiveLine: self.settings.addPredictiveLine
                     ),
                     content: .init(state: dynamicState, staleDate: nil),
                     pushType: .token
@@ -540,18 +536,14 @@ class LiveActivityManager : LiveActivityManagerProxy {
                 predicatedGlucose: [],
                 predicatedStartDate: nil,
                 predicatedInterval: nil,
-                yAxisMarks: []
+                yAxisMarks: [],
+                glucoseDisplayRange: self.loopSettings.glucoseDisplayRange
             )
-            
+
             self.activity = try Activity.request(
                 attributes: GlucoseActivityAttributes(
                     mode: settings.mode,
-                    addPredictiveLine: settings.addPredictiveLine,
-                    useLimits: settings.useLimits,
-                    upperLimitChartMmol: settings.upperLimitChartMmol,
-                    lowerLimitChartMmol: settings.lowerLimitChartMmol,
-                    upperLimitChartMg: settings.upperLimitChartMg,
-                    lowerLimitChartMg: settings.lowerLimitChartMg
+                    addPredictiveLine: settings.addPredictiveLine
                 ),
                 content: .init(state: dynamicState, staleDate: nil),
                 pushType: .token

@@ -11,6 +11,7 @@ import Charts
 import HealthKit
 import LoopCore
 import LoopKit
+import LoopUI
 import SwiftUI
 import WidgetKit
 
@@ -102,13 +103,8 @@ struct GlucoseLiveActivityConfiguration: Widget {
                                     .predicatedStartDate,
                                 predicatedInterval: context.state
                                     .predicatedInterval,
-                                useLimits: context.attributes.useLimits,
-                                lowerLimit: context.state.isMmol
-                                ? context.attributes.lowerLimitChartMmol
-                                : context.attributes.lowerLimitChartMg,
-                                upperLimit: context.state.isMmol
-                                ? context.attributes.upperLimitChartMmol
-                                : context.attributes.upperLimitChartMg,
+                                glucoseDisplayRange: context.state.glucoseDisplayRange,
+                                isMmol: context.state.isMmol,
                                 glucoseRanges: context.state.glucoseRanges,
                                 preset: context.state.preset,
                                 yAxisMarks: context.state.yAxisMarks
@@ -117,13 +113,8 @@ struct GlucoseLiveActivityConfiguration: Widget {
                         } else {
                             ChartView(
                                 glucoseSamples: context.state.glucoseSamples,
-                                useLimits: context.attributes.useLimits,
-                                lowerLimit: context.state.isMmol
-                                ? context.attributes.lowerLimitChartMmol
-                                : context.attributes.lowerLimitChartMg,
-                                upperLimit: context.state.isMmol
-                                ? context.attributes.upperLimitChartMmol
-                                : context.attributes.upperLimitChartMg,
+                                glucoseDisplayRange: context.state.glucoseDisplayRange,
+                                isMmol: context.state.isMmol,
                                 glucoseRanges: context.state.glucoseRanges,
                                 preset: context.state.preset,
                                 yAxisMarks: context.state.yAxisMarks
@@ -212,7 +203,7 @@ struct GlucoseLiveActivityConfiguration: Widget {
             ? HKUnit.millimolesPerLiter.localizedShortUnitString
             : HKUnit.milligramsPerDeciliter.localizedShortUnitString
         
-        let glucoseColor = !context.attributes.useLimits ? .primary : getGlucoseColor(context: context)
+        let glucoseColor = getGlucoseColor(context: context)
         let currentBG = (glucoseFormatter.string(from: context.state.currentGlucose) ?? "??") + getArrowImage(context.state.trendType)
         let eventualBG = formatEventualBG(value: context.state.eventualGlucose, formatter: glucoseFormatter)
         
@@ -302,13 +293,8 @@ struct GlucoseLiveActivityConfiguration: Widget {
                         predicatedGlucose: context.state.predicatedGlucose,
                         predicatedStartDate: context.state.predicatedStartDate,
                         predicatedInterval: context.state.predicatedInterval,
-                        useLimits: context.attributes.useLimits,
-                        lowerLimit: context.state.isMmol
-                            ? context.attributes.lowerLimitChartMmol
-                            : context.attributes.lowerLimitChartMg,
-                        upperLimit: context.state.isMmol
-                            ? context.attributes.upperLimitChartMmol
-                            : context.attributes.upperLimitChartMg,
+                        glucoseDisplayRange: context.state.glucoseDisplayRange,
+                        isMmol: context.state.isMmol,
                         glucoseRanges: context.state.glucoseRanges,
                         preset: context.state.preset,
                         yAxisMarks: context.state.yAxisMarks
@@ -317,13 +303,8 @@ struct GlucoseLiveActivityConfiguration: Widget {
                 } else {
                     ChartView(
                         glucoseSamples: context.state.glucoseSamples,
-                        useLimits: context.attributes.useLimits,
-                        lowerLimit: context.state.isMmol
-                            ? context.attributes.lowerLimitChartMmol
-                            : context.attributes.lowerLimitChartMg,
-                        upperLimit: context.state.isMmol
-                            ? context.attributes.upperLimitChartMmol
-                            : context.attributes.upperLimitChartMg,
+                        glucoseDisplayRange: context.state.glucoseDisplayRange,
+                        isMmol: context.state.isMmol,
                         glucoseRanges: context.state.glucoseRanges,
                         preset: context.state.preset,
                         yAxisMarks: context.state.yAxisMarks
@@ -392,11 +373,7 @@ struct GlucoseLiveActivityConfiguration: Widget {
             HStack {
                 Text(value + getArrowImage(trend))
                     .font(.title)
-                    .foregroundStyle(
-                        !context.attributes.useLimits
-                            ? .primary
-                            : getGlucoseColor(context: context)
-                    )
+                    .foregroundStyle(getGlucoseColor(context: context))
                     .fontWeight(.heavy)
                     .font(Font.body.leading(.tight))
             }
@@ -462,29 +439,11 @@ struct GlucoseLiveActivityConfiguration: Widget {
         }
     }
 
+    /// The current glucose in its tier colour, as on the phone and the watch.
     private func getGlucoseColor(context: ActivityViewContext<GlucoseActivityAttributes>) -> Color {
-        guard context.attributes.useLimits else {
-            return .primary
-        }
-        
-        let value = context.state.currentGlucose
-        if context.state.isMmol
-            && value < context.attributes.lowerLimitChartMmol
-            || !context.state.isMmol
-                && value < context.attributes.lowerLimitChartMg
-        {
-            return .red
-        }
-
-        if context.state.isMmol
-            && value > context.attributes.upperLimitChartMmol
-            || !context.state.isMmol
-                && value > context.attributes.upperLimitChartMg
-        {
-            return .orange
-        }
-
-        return .green
+        let unit: HKUnit = context.state.isMmol ? .millimolesPerLiter : .milligramsPerDeciliter
+        let quantity = HKQuantity(unit: unit, doubleValue: context.state.currentGlucose)
+        return Color(uiColor: context.state.glucoseDisplayRange.tier(for: quantity).color)
     }
 
 }

@@ -746,6 +746,7 @@ final class BolusEntryViewModel: ObservableObject {
         }
 
         targetGlucoseSchedule = delegate.settings.glucoseTargetRangeSchedule
+        (chartManager.charts.first as? PredictedGlucoseChart)?.glucoseColor = delegate.settings.glucoseDisplayRange.chartColor(for:)
         // Pre-meal override should be ignored if we have carbs (LOOP-1964)
         preMealOverride = potentialCarbEntry == nil ? delegate.settings.preMealOverride : nil
         scheduleOverride = delegate.settings.scheduleOverride
