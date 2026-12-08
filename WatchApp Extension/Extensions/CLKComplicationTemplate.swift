@@ -11,6 +11,7 @@ import HealthKit
 import LoopKit
 import Foundation
 import LoopCore
+import SwiftUI
 
 extension CLKComplicationTemplate {
 
@@ -306,14 +307,19 @@ extension CLKComplicationTemplate {
 }
 
 extension GlucoseDisplayTier {
+    // The system colours, as on the phone (GlucoseDisplayTier.color in LoopUI).
+    private static let inRangeColor = UIColor(Color.green)
+    private static let outOfRangeColor = UIColor(Color.orange)
+    private static let urgentColor = UIColor(Color.red)
+
     var complicationColor: UIColor {
         switch self {
         case .inRange:
-            return UIColor(red: 76 / 255, green: 217 / 255, blue: 100 / 255, alpha: 1)
+            return Self.inRangeColor
         case .outOfRange:
-            return UIColor(red: 1, green: 149 / 255, blue: 0, alpha: 1)
+            return Self.outOfRangeColor
         case .urgent:
-            return .staleColor
+            return Self.urgentColor
         }
     }
 
