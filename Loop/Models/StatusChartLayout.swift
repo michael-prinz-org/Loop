@@ -66,7 +66,7 @@ struct StatusChartLayout {
     /// In the standard window, the recent history that stays in view while scrolling towards the prediction.
     static let alwaysVisibleHistory: TimeInterval = .hours(2)
     /// The hours between time axis labels to choose from, as few as fit.
-    static let axisStepHourChoices = [1, 2, 3, 4, 6, 12]
+    static let axisStepHourChoices = [1, 2, 3, 4, 6]
 
     /// - Parameters:
     ///   - plotWidth: The width of the charts' plot area on screen now.

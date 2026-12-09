@@ -3266,6 +3266,10 @@
         }
       }
     },
+    "12h" : {
+      "comment" : "The chart time window of 12 hours of history and the prediction",
+      "extractionState" : "manual"
+    },
     "15 min glucose regression coefficient (b₁), continued with decay over 30 min" : {
       "comment" : "Description of the prediction input effect for glucose momentum",
       "localizations" : {
@@ -3390,6 +3394,10 @@
           }
         }
       }
+    },
+    "24h" : {
+      "comment" : "The chart time window of 24 hours of history and the prediction",
+      "extractionState" : "manual"
     },
     "30 min comparison of glucose prediction vs actual, continued with decay over 60 min" : {
       "comment" : "Description of the prediction input effect for retrospective correction",

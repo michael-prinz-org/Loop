@@ -462,6 +462,8 @@ final class StatusTableViewController: LoopChartsTableViewController {
             UserDefaults.standard.statusChartTimeWindow = chartTimeWindow
             // Back to the newest values in the new window.
             chartScrolledLeadingDate = nil
+            // A context, so a reload already running reloads again afterwards with the new window.
+            refreshContext.update(with: .status)
             log.debug("[reloadData] for chart time window change")
             reloadData()
         }
@@ -1471,8 +1473,8 @@ final class StatusTableViewController: LoopChartsTableViewController {
             case .timeWindow:
                 return timeWindowRowHeight
             case .glucose:
-                // About half the space the insulin delivery chart and the compact rows leave, less the time window row above it.
-                return max(106, ((1 - 0.21) * availableSize - 2 * compactChartRowHeight) / 2 - timeWindowRowHeight)
+                // About half the space the insulin delivery chart and the compact rows leave.
+                return max(106, ((1 - 0.21) * availableSize - 2 * compactChartRowHeight) / 2)
             case .iob, .cob:
                 return compactChartRowHeight
             case .dose:
