@@ -11769,6 +11769,18 @@
         }
       }
     },
+    "Chart Time Window" : {
+      "comment" : "Accessibility label of the control choosing the hours the status charts show",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zeitfenster der Diagramme"
+          }
+        }
+      }
+    },
     "Check settings" : {
       "comment" : "Details for configuration error when one or more loop settings are missing",
       "extractionState" : "manual",
@@ -15147,6 +15159,18 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "dB"
+          }
+        }
+      }
+    },
+    "Default" : {
+      "comment" : "The chart time window sized to the screen: recent glucose and the prediction",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Standard"
           }
         }
       }

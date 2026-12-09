@@ -22,6 +22,13 @@ extension UserDefaults {
         case insulinConcentrationChanges = "com.loopkit.Loop.insulinConcentrationChanges"
         case insulinEffectMonitorSettings = "com.loopkit.Loop.insulinEffectMonitorSettings"
         case profilesShowingCalculatedValues = "com.loopkit.Loop.profilesShowingCalculatedValues"
+        case statusChartTimeWindow = "com.loopkit.Loop.statusChartTimeWindow"
+    }
+
+    /// The hours the status screen's glucose and insulin delivery charts show, as last chosen.
+    var statusChartTimeWindow: StatusChartTimeWindow {
+        get { string(forKey: Key.statusChartTimeWindow.rawValue).flatMap(StatusChartTimeWindow.init(rawValue:)) ?? .standard }
+        set { set(newValue.rawValue, forKey: Key.statusChartTimeWindow.rawValue) }
     }
 
     /// Therapy profiles whose detail view shows the calculated profile.

@@ -55,6 +55,7 @@ final class StatusTableViewController: LoopChartsTableViewController {
         tableView.register(AlertPermissionsDisabledWarningCell.self, forCellReuseIdentifier: AlertPermissionsDisabledWarningCell.className)
         tableView.register(MuteAlertsWarningCell.self, forCellReuseIdentifier: MuteAlertsWarningCell.className)
         tableView.register(InsulinEffectCell.self, forCellReuseIdentifier: InsulinEffectCell.className)
+        tableView.register(ChartTimeWindowCell.self, forCellReuseIdentifier: ChartTimeWindowCell.className)
 
         if FeatureFlags.predictedGlucoseChartClampEnabled {
             statusCharts.glucose.glucoseDisplayRange = LoopConstants.glucoseChartDefaultDisplayBoundClamped
@@ -426,34 +427,44 @@ final class StatusTableViewController: LoopChartsTableViewController {
     }
 
     private func updateChartDateRange() {
-        // How far back should we show data? Use the screen size as a guide for the visible hours; the charts scroll back over `chartScrollableHistory`.
+        // How far back should we show data? The chart time window, or the screen size, decides the visible hours; the charts scroll back over `StatusChartLayout.scrollableHistory`.
         let size = refreshContext.newSize ?? tableView.bounds.size
-        let futureHours = ceil(deviceManager.doseStore.longestEffectDuration.hours)
-        let startOfHour = { (date: Date) -> Date in
-            Calendar.current.nextDate(after: date, matching: DateComponents(minute: 0), matchingPolicy: .strict, direction: .backward) ?? date
-        }
-        let dateRange = { (width: CGFloat) -> (start: Date, hours: Double) in
-            let totalHours = floor(Double((width - self.charts.fixedHorizontalMargin) / LoopConstants.minimumChartWidthPerHour))
-            let historyHours = max(LoopConstants.statusChartMinimumHistoryDisplay.hours, totalHours - futureHours)
-            return (startOfHour(Date(timeIntervalSinceNow: -TimeInterval(hours: historyHours))), totalHours)
-        }
-        let visible = dateRange(size.width)
-        let landscape = dateRange(max(size.width, size.height))
-        // The scrollable chart ends where landscape ends and starts `chartScrollableHistory` back.
-        let contentStart = min(landscape.start, startOfHour(Date(timeIntervalSinceNow: -chartScrollableHistory)))
-        let contentEnd = landscape.start.addingTimeInterval(.hours(landscape.hours))
-        chartVisibleHours = max(1, visible.hours)
-        chartContentHours = max(chartVisibleHours, contentEnd.timeIntervalSince(contentStart).hours)
-        chartLatestLeadingDate = startOfHour(Date(timeIntervalSinceNow: -chartAlwaysVisibleHistory))
-        chartDefaultLeadingDate = min(visible.start, chartLatestLeadingDate)
+        let layout = StatusChartLayout(
+            window: chartTimeWindow,
+            now: Date(),
+            plotWidth: size.width - charts.fixedHorizontalMargin,
+            landscapePlotWidth: max(size.width, size.height) - charts.fixedHorizontalMargin,
+            futureHours: ceil(deviceManager.doseStore.longestEffectDuration.hours)
+        )
+        chartVisibleHours = layout.visibleHours
+        chartContentHours = layout.contentHours
+        chartLatestLeadingDate = layout.latestLeadingDate
+        chartDefaultLeadingDate = layout.defaultLeadingDate
 
-        let chartStartDate = contentStart
+        let chartStartDate = layout.contentStart
         if charts.startDate != chartStartDate {
             refreshContext.formUnion(RefreshContext.all)
         }
         charts.startDate = chartStartDate
         charts.maxEndDate = chartStartDate.addingTimeInterval(.hours(chartContentHours))
         charts.updateEndDate(charts.maxEndDate)
+        charts.xAxisStepHours = layout.axisStepHours
+    }
+
+    // MARK: - Chart time window
+
+    /// The hours the glucose and insulin delivery charts show, as last chosen.
+    private var chartTimeWindow = UserDefaults.standard.statusChartTimeWindow {
+        didSet {
+            guard chartTimeWindow != oldValue else {
+                return
+            }
+            UserDefaults.standard.statusChartTimeWindow = chartTimeWindow
+            // Back to the newest values in the new window.
+            chartScrolledLeadingDate = nil
+            log.debug("[reloadData] for chart time window change")
+            reloadData()
+        }
     }
 
     // MARK: - Chart scrolling
@@ -461,13 +472,9 @@ final class StatusTableViewController: LoopChartsTableViewController {
     /// Hours across the visible chart width and across the scrollable chart.
     private var chartVisibleHours = 1.0
     private var chartContentHours = 1.0
-    /// How far back the charts scroll, in portrait and landscape; well within the stores' local cache.
-    private let chartScrollableHistory: TimeInterval = .hours(24)
     /// The first date in the plot until the user scrolls.
     private var chartDefaultLeadingDate = Date()
-    /// The recent history that stays in view while scrolling towards the prediction.
-    private let chartAlwaysVisibleHistory: TimeInterval = .hours(2)
-    /// The latest first date in the plot: the start of the hour `chartAlwaysVisibleHistory` ago.
+    /// The latest first date in the plot: scrolling towards the prediction stops here.
     private var chartLatestLeadingDate = Date()
     private var chartScrolledLeadingDate: Date?
     private var isHighlightingChart = false
@@ -491,7 +498,7 @@ final class StatusTableViewController: LoopChartsTableViewController {
             chart = statusCharts.glucoseChart(withFrame: contentFrame)
         case .dose:
             chart = statusCharts.doseChart(withFrame: contentFrame)
-        case .iob, .cob, .insulinEffect:
+        case .timeWindow, .iob, .cob, .insulinEffect:
             chart = nil
         }
         guard let chartView = chart?.view else {
@@ -826,6 +833,8 @@ final class StatusTableViewController: LoopChartsTableViewController {
     // MARK: - Chart Section Data
 
     private enum ChartRow: Int, CaseIterable {
+        /// Chooses the hours the glucose and insulin delivery charts show.
+        case timeWindow
         case glucose
         /// Compact: title and current value only, no chart.
         case iob
@@ -837,6 +846,49 @@ final class StatusTableViewController: LoopChartsTableViewController {
 
     /// Height of the compact `.iob` and `.cob` rows: the cell's title line within its layout margins.
     private let compactChartRowHeight: CGFloat = 44
+
+    /// Height of the `.timeWindow` row: the segmented control and a little space around it.
+    private let timeWindowRowHeight: CGFloat = 40
+
+    // MARK: Time window
+
+    /// A segmented control choosing the chart time window.
+    private final class ChartTimeWindowCell: UITableViewCell {
+        var didSelectWindow: ((StatusChartTimeWindow) -> Void)?
+
+        private let control = UISegmentedControl(items: StatusChartTimeWindow.allCases.map { $0.title })
+
+        override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
+            super.init(style: style, reuseIdentifier: reuseIdentifier)
+            selectionStyle = .none
+            control.accessibilityLabel = NSLocalizedString("Chart Time Window", comment: "Accessibility label of the control choosing the hours the status charts show")
+            control.translatesAutoresizingMaskIntoConstraints = false
+            control.addTarget(self, action: #selector(valueChanged), for: .valueChanged)
+            contentView.addSubview(control)
+            NSLayoutConstraint.activate([
+                control.centerXAnchor.constraint(equalTo: contentView.centerXAnchor),
+                control.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
+                control.leadingAnchor.constraint(greaterThanOrEqualTo: contentView.layoutMarginsGuide.leadingAnchor),
+                control.trailingAnchor.constraint(lessThanOrEqualTo: contentView.layoutMarginsGuide.trailingAnchor),
+            ])
+        }
+
+        required init?(coder: NSCoder) {
+            fatalError("init(coder:) has not been implemented")
+        }
+
+        func configure(with window: StatusChartTimeWindow) {
+            control.selectedSegmentIndex = StatusChartTimeWindow.allCases.firstIndex(of: window) ?? 0
+        }
+
+        @objc private func valueChanged() {
+            let windows = StatusChartTimeWindow.allCases
+            guard windows.indices.contains(control.selectedSegmentIndex) else {
+                return
+            }
+            didSelectWindow?(windows[control.selectedSegmentIndex])
+        }
+    }
 
     // MARK: Insulin effect
 
@@ -1194,6 +1246,15 @@ final class StatusTableViewController: LoopChartsTableViewController {
 
             return cell
         case .charts:
+            if ChartRow(rawValue: indexPath.row) == .timeWindow {
+                let cell = tableView.dequeueReusableCell(withIdentifier: ChartTimeWindowCell.className, for: indexPath) as! ChartTimeWindowCell
+                cell.configure(with: chartTimeWindow)
+                cell.didSelectWindow = { [weak self] window in
+                    self?.chartTimeWindow = window
+                }
+                return cell
+            }
+
             if ChartRow(rawValue: indexPath.row) == .insulinEffect {
                 let cell = tableView.dequeueReusableCell(withIdentifier: InsulinEffectCell.className, for: indexPath) as! InsulinEffectCell
                 cell.configure(with: insulinEffectAssessment.level)
@@ -1220,7 +1281,7 @@ final class StatusTableViewController: LoopChartsTableViewController {
             case .cob:
                 cell.setChartGenerator(generator: nil)
                 cell.setTitleLabelText(label: NSLocalizedString("Active Carbohydrates", comment: "The title of the Carbs On-Board graph"))
-            case .insulinEffect:
+            case .timeWindow, .insulinEffect:
                 break
             }
 
@@ -1388,7 +1449,7 @@ final class StatusTableViewController: LoopChartsTableViewController {
                 } else {
                     cell.setSubtitleLabel(label: nil)
                 }
-            case .insulinEffect:
+            case .timeWindow, .insulinEffect:
                 break
             }
         case .hud, .status, .alertWarning:
@@ -1407,9 +1468,11 @@ final class StatusTableViewController: LoopChartsTableViewController {
             availableSize -= (tableView.safeAreaInsets.top + tableView.safeAreaInsets.bottom + tableView.contentInset.top + hudHeight)
 
             switch ChartRow(rawValue: indexPath.row)! {
+            case .timeWindow:
+                return timeWindowRowHeight
             case .glucose:
-                // About half the space the insulin delivery chart and the compact rows leave.
-                return max(106, ((1 - 0.21) * availableSize - 2 * compactChartRowHeight) / 2)
+                // About half the space the insulin delivery chart and the compact rows leave, less the time window row above it.
+                return max(106, ((1 - 0.21) * availableSize - 2 * compactChartRowHeight) / 2 - timeWindowRowHeight)
             case .iob, .cob:
                 return compactChartRowHeight
             case .dose:
@@ -1504,6 +1567,8 @@ final class StatusTableViewController: LoopChartsTableViewController {
                 performSegue(withIdentifier: InsulinDeliveryTableViewController.className, sender: indexPath)
             case .cob:
                 performSegue(withIdentifier: CarbAbsorptionViewController.className, sender: indexPath)
+            case .timeWindow:
+                tableView.deselectRow(at: indexPath, animated: false)
             case .insulinEffect:
                 tableView.deselectRow(at: indexPath, animated: true)
                 presentInsulinEffectDetail()
