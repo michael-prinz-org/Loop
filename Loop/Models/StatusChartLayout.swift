@@ -10,13 +10,15 @@ import CoreGraphics
 import LoopKit
 
 /// How many hours the status screen's glucose and insulin delivery charts show across the screen.
+///
+/// The cases are in the order of the control's segments: 24h, 12h, Default.
 enum StatusChartTimeWindow: String, CaseIterable {
-    /// Sized to the screen: the recent hours and the glucose prediction.
-    case standard
-    /// 12 hours of history and the glucose prediction.
-    case twelveHours
     /// 24 hours of history and the glucose prediction.
     case twentyFourHours
+    /// 12 hours of history and the glucose prediction.
+    case twelveHours
+    /// Sized to the screen: the recent hours and the glucose prediction.
+    case standard
 
     /// The hours of history across the screen; `nil` when the screen width decides.
     var historyHours: Double? {
