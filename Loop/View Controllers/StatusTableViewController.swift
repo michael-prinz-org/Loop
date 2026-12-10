@@ -56,6 +56,7 @@ final class StatusTableViewController: LoopChartsTableViewController {
         tableView.register(MuteAlertsWarningCell.self, forCellReuseIdentifier: MuteAlertsWarningCell.className)
         tableView.register(InsulinEffectCell.self, forCellReuseIdentifier: InsulinEffectCell.className)
         tableView.register(ChartTimeWindowCell.self, forCellReuseIdentifier: ChartTimeWindowCell.className)
+        tableView.register(ActiveInsulinAndCarbsCell.self, forCellReuseIdentifier: ActiveInsulinAndCarbsCell.className)
 
         if FeatureFlags.predictedGlucoseChartClampEnabled {
             statusCharts.glucose.glucoseDisplayRange = LoopConstants.glucoseChartDefaultDisplayBoundClamped
@@ -500,7 +501,7 @@ final class StatusTableViewController: LoopChartsTableViewController {
             chart = statusCharts.glucoseChart(withFrame: contentFrame)
         case .dose:
             chart = statusCharts.doseChart(withFrame: contentFrame)
-        case .timeWindow, .iob, .cob, .insulinEffect:
+        case .timeWindow, .activeInsulinAndCarbs, .insulinEffect:
             chart = nil
         }
         guard let chartView = chart?.view else {
@@ -838,16 +839,14 @@ final class StatusTableViewController: LoopChartsTableViewController {
         /// Chooses the hours the glucose and insulin delivery charts show.
         case timeWindow
         case glucose
-        /// Compact: title and current value only, no chart.
-        case iob
-        /// Compact: title and current value only, no chart.
-        case cob
+        /// Active insulin and active carbohydrates side by side: titles and current values, no chart.
+        case activeInsulinAndCarbs
         case dose
         case insulinEffect
     }
 
-    /// Height of the compact `.iob` and `.cob` rows: the cell's title line within its layout margins.
-    private let compactChartRowHeight: CGFloat = 44
+    /// Height of the `.activeInsulinAndCarbs` row: a title line and a value line, styled like the chart titles.
+    private let activeInsulinAndCarbsRowHeight: CGFloat = 58
 
     /// Height of the `.timeWindow` row: the segmented control and a little space around it.
     private let timeWindowRowHeight: CGFloat = 40
@@ -913,6 +912,137 @@ final class StatusTableViewController: LoopChartsTableViewController {
             content.imageProperties.tintColor = level.color
             contentConfiguration = content
             accessoryType = .disclosureIndicator
+        }
+    }
+
+    // MARK: Active insulin and carbs
+
+    private func updateActiveInsulinAndCarbsCell() {
+        let indexPath = IndexPath(row: ChartRow.activeInsulinAndCarbs.rawValue, section: Section.charts.rawValue)
+        (tableView.cellForRow(at: indexPath) as? ActiveInsulinAndCarbsCell)?.configure(insulin: currentIOBDescription, carbs: currentCOBDescription)
+    }
+
+    /// Active insulin on the left half and active carbohydrates on the right, each opening its own detail screen.
+    /// Titles look like the chart titles; values are in the insulin and carb colours.
+    private final class ActiveInsulinAndCarbsCell: UITableViewCell {
+        var didSelectInsulin: (() -> Void)?
+        var didSelectCarbs: (() -> Void)?
+
+        private let insulin = ValueControl(
+            title: NSLocalizedString("Active Insulin", comment: "The title of the Insulin On-Board graph"),
+            valueColor: .insulinTintColor
+        )
+        private let carbs = ValueControl(
+            title: NSLocalizedString("Active Carbohydrates", comment: "The title of the Carbs On-Board graph"),
+            valueColor: .carbTintColor
+        )
+
+        override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
+            super.init(style: style, reuseIdentifier: reuseIdentifier)
+            selectionStyle = .none
+
+            insulin.addTarget(self, action: #selector(insulinTapped), for: .touchUpInside)
+            carbs.addTarget(self, action: #selector(carbsTapped), for: .touchUpInside)
+            // The outer edges take the cell's margins, so the titles line up with the chart titles.
+            insulin.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 8)
+            carbs.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 0, leading: 14, bottom: 0, trailing: 0)
+            insulin.preservesSuperviewLayoutMargins = true
+            carbs.preservesSuperviewLayoutMargins = true
+
+            let separator = UIView()
+            separator.backgroundColor = .separator
+            separator.translatesAutoresizingMaskIntoConstraints = false
+
+            for view in [insulin, carbs, separator] {
+                view.translatesAutoresizingMaskIntoConstraints = false
+                contentView.addSubview(view)
+            }
+            NSLayoutConstraint.activate([
+                insulin.topAnchor.constraint(equalTo: contentView.topAnchor),
+                insulin.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
+                insulin.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
+                insulin.trailingAnchor.constraint(equalTo: contentView.centerXAnchor),
+
+                carbs.topAnchor.constraint(equalTo: contentView.topAnchor),
+                carbs.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
+                carbs.leadingAnchor.constraint(equalTo: contentView.centerXAnchor),
+                carbs.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
+
+                separator.centerXAnchor.constraint(equalTo: contentView.centerXAnchor),
+                separator.widthAnchor.constraint(equalToConstant: 1 / UIScreen.main.scale),
+                separator.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 10),
+                separator.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -10),
+            ])
+        }
+
+        required init?(coder: NSCoder) {
+            fatalError("init(coder:) has not been implemented")
+        }
+
+        func configure(insulin insulinValue: String?, carbs carbsValue: String?) {
+            insulin.value = insulinValue
+            carbs.value = carbsValue
+        }
+
+        @objc private func insulinTapped() {
+            didSelectInsulin?()
+        }
+
+        @objc private func carbsTapped() {
+            didSelectCarbs?()
+        }
+
+        /// One half of the row: the title over the value, both in the bold 15 pt of the chart titles.
+        private final class ValueControl: UIControl {
+            private let titleLabel = UILabel()
+            private let valueLabel = UILabel()
+
+            var value: String? {
+                didSet {
+                    valueLabel.text = value
+                    accessibilityValue = value
+                }
+            }
+
+            init(title: String, valueColor: UIColor) {
+                super.init(frame: .zero)
+                isAccessibilityElement = true
+                accessibilityLabel = title
+                accessibilityTraits = .button
+
+                titleLabel.text = title
+                titleLabel.textColor = .label
+                valueLabel.textColor = valueColor
+                for label in [titleLabel, valueLabel] {
+                    label.font = .boldSystemFont(ofSize: 15)
+                    // Narrow screens: "Active Carbohydrates" shrinks a little rather than being cut off.
+                    label.adjustsFontSizeToFitWidth = true
+                    label.minimumScaleFactor = 0.75
+                    label.isUserInteractionEnabled = false
+                }
+
+                let stack = UIStackView(arrangedSubviews: [titleLabel, valueLabel])
+                stack.axis = .vertical
+                stack.spacing = 2
+                stack.isUserInteractionEnabled = false
+                stack.translatesAutoresizingMaskIntoConstraints = false
+                addSubview(stack)
+                NSLayoutConstraint.activate([
+                    stack.leadingAnchor.constraint(equalTo: layoutMarginsGuide.leadingAnchor),
+                    stack.trailingAnchor.constraint(equalTo: layoutMarginsGuide.trailingAnchor),
+                    stack.centerYAnchor.constraint(equalTo: centerYAnchor),
+                ])
+            }
+
+            required init?(coder: NSCoder) {
+                fatalError("init(coder:) has not been implemented")
+            }
+
+            override var isHighlighted: Bool {
+                didSet {
+                    backgroundColor = isHighlighted ? .systemFill : nil
+                }
+            }
         }
     }
 
@@ -1077,6 +1207,7 @@ final class StatusTableViewController: LoopChartsTableViewController {
                 self.tableView(tableView, updateSubtitleFor: cell, at: indexPath)
             }
         }
+        updateActiveInsulinAndCarbsCell()
 
         tableView.endUpdates()
     }
@@ -1263,6 +1394,18 @@ final class StatusTableViewController: LoopChartsTableViewController {
                 return cell
             }
 
+            if ChartRow(rawValue: indexPath.row) == .activeInsulinAndCarbs {
+                let cell = tableView.dequeueReusableCell(withIdentifier: ActiveInsulinAndCarbsCell.className, for: indexPath) as! ActiveInsulinAndCarbsCell
+                cell.configure(insulin: currentIOBDescription, carbs: currentCOBDescription)
+                cell.didSelectInsulin = { [weak self] in
+                    self?.performSegue(withIdentifier: InsulinDeliveryTableViewController.className, sender: indexPath)
+                }
+                cell.didSelectCarbs = { [weak self] in
+                    self?.performSegue(withIdentifier: CarbAbsorptionViewController.className, sender: indexPath)
+                }
+                return cell
+            }
+
             let cell = tableView.dequeueReusableCell(withIdentifier: ChartTableViewCell.className, for: indexPath) as! ChartTableViewCell
 
             switch ChartRow(rawValue: indexPath.row)! {
@@ -1272,18 +1415,12 @@ final class StatusTableViewController: LoopChartsTableViewController {
                 })
                 cell.setTitleLabelText(label: NSLocalizedString("Glucose", comment: "The title of the glucose and prediction graph"))
                 cell.doesNavigate = automaticDosingStatus.automaticDosingEnabled || !FeatureFlags.simpleBolusCalculatorEnabled
-            case .iob:
-                cell.setChartGenerator(generator: nil)
-                cell.setTitleLabelText(label: NSLocalizedString("Active Insulin", comment: "The title of the Insulin On-Board graph"))
             case .dose:
                 cell.setChartGenerator(generator: { [weak self] (frame) in
                     return self?.scrollableChart(.dose, frame: frame)
                 })
                 cell.setTitleLabelText(label: NSLocalizedString("Insulin Delivery", comment: "The title of the insulin delivery graph"))
-            case .cob:
-                cell.setChartGenerator(generator: nil)
-                cell.setTitleLabelText(label: NSLocalizedString("Active Carbohydrates", comment: "The title of the Carbs On-Board graph"))
-            case .timeWindow, .insulinEffect:
+            case .timeWindow, .activeInsulinAndCarbs, .insulinEffect:
                 break
             }
 
@@ -1424,12 +1561,6 @@ final class StatusTableViewController: LoopChartsTableViewController {
                     cell.setSubtitleLabel(label: nil)
                 }
                 cell.doesNavigate = automaticDosingStatus.automaticDosingEnabled || !FeatureFlags.simpleBolusCalculatorEnabled
-            case .iob:
-                if let currentIOB = currentIOBDescription {
-                    cell.setSubtitleLabel(label: currentIOB)
-                } else {
-                    cell.setSubtitleLabel(label: nil)
-                }
             case .dose:
                 let integerFormatter = NumberFormatter()
                 integerFormatter.maximumFractionDigits = 0
@@ -1445,13 +1576,7 @@ final class StatusTableViewController: LoopChartsTableViewController {
                 } else {
                     cell.setSubtitleLabel(label: nil)
                 }
-            case .cob:
-                if let currentCOB = currentCOBDescription {
-                    cell.setSubtitleLabel(label: currentCOB)
-                } else {
-                    cell.setSubtitleLabel(label: nil)
-                }
-            case .timeWindow, .insulinEffect:
+            case .timeWindow, .activeInsulinAndCarbs, .insulinEffect:
                 break
             }
         case .hud, .status, .alertWarning:
@@ -1473,10 +1598,12 @@ final class StatusTableViewController: LoopChartsTableViewController {
             case .timeWindow:
                 return timeWindowRowHeight
             case .glucose:
-                // About half the space the insulin delivery chart and the compact rows leave.
-                return max(106, ((1 - 0.21) * availableSize - 2 * compactChartRowHeight) / 2)
-            case .iob, .cob:
-                return compactChartRowHeight
+                // About half the space the insulin delivery chart and 88 pt for the values leave,
+                // plus the part of those 88 pt the value row does not need.
+                let valuesSpace: CGFloat = 88
+                return max(106, ((1 - 0.21) * availableSize - valuesSpace) / 2 + valuesSpace - activeInsulinAndCarbsRowHeight)
+            case .activeInsulinAndCarbs:
+                return activeInsulinAndCarbsRowHeight
             case .dose:
                 return max(106, 0.21 * availableSize)
             case .insulinEffect:
@@ -1565,11 +1692,9 @@ final class StatusTableViewController: LoopChartsTableViewController {
                 if automaticDosingStatus.automaticDosingEnabled || !FeatureFlags.simpleBolusCalculatorEnabled {
                     performSegue(withIdentifier: PredictionTableViewController.className, sender: indexPath)
                 }
-            case .iob, .dose:
+            case .dose:
                 performSegue(withIdentifier: InsulinDeliveryTableViewController.className, sender: indexPath)
-            case .cob:
-                performSegue(withIdentifier: CarbAbsorptionViewController.className, sender: indexPath)
-            case .timeWindow:
+            case .timeWindow, .activeInsulinAndCarbs:
                 tableView.deselectRow(at: indexPath, animated: false)
             case .insulinEffect:
                 tableView.deselectRow(at: indexPath, animated: true)
