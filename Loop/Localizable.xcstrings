@@ -3202,6 +3202,18 @@
         }
       }
     },
+    "%d min" : {
+      "comment" : "Duration in minutes (1: number of minutes)",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%d Min."
+          }
+        }
+      }
+    },
     "⚠️" : {
       "localizations" : {
         "da" : {
@@ -4292,6 +4304,30 @@
         }
       }
     },
+    "Above forecast (30 min)" : {
+      "comment" : "Insulin effect measurement label",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Über der Vorhersage (30 Min.)"
+          }
+        }
+      }
+    },
+    "Above forecast" : {
+      "comment" : "Insulin effect threshold label",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Über der Vorhersage"
+          }
+        }
+      }
+    },
     "Absorption Time" : {
       "comment" : "Label for food absorption entry on add favorite food screen",
       "localizations" : {
@@ -4728,6 +4764,18 @@
         }
       }
     },
+    "Active carbs" : {
+      "comment" : "Insulin effect measurement label",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aktive KH"
+          }
+        }
+      }
+    },
     "Active Carbs" : {
       "comment" : "Title describing quantity of still-absorbing carbohydrates",
       "localizations" : {
@@ -4849,6 +4897,18 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "活性碳水"
+          }
+        }
+      }
+    },
+    "Active insulin" : {
+      "comment" : "Insulin effect measurement label",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aktives Insulin"
           }
         }
       }
@@ -6641,6 +6701,18 @@
         }
       }
     },
+    "Allowed for carbs" : {
+      "comment" : "Insulin effect measurement label",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Für Kohlenhydrate eingerechnet"
+          }
+        }
+      }
+    },
     "Amount Consumed" : {
       "comment" : "Label for carb quantity entry row on carb entry screen",
       "localizations" : {
@@ -8372,6 +8444,18 @@
         }
       }
     },
+    "As expected" : {
+      "comment" : "Insulin effect status when glucose behaves as expected",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wie erwartet"
+          }
+        }
+      }
+    },
     "at %@" : {
       "comment" : "Format fragment for a specific time",
       "localizations" : {
@@ -8493,6 +8577,18 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%@分钟内"
+          }
+        }
+      }
+    },
+    "Attention: insulin seems not to work" : {
+      "comment" : "Insulin effect status, highest warning level",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Achtung: Insulin scheint nicht zu wirken"
           }
         }
       }
@@ -11449,6 +11545,18 @@
         }
       }
     },
+    "Carbs absorbed within" : {
+      "comment" : "Insulin effect threshold label",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "KH resorbiert innerhalb"
+          }
+        }
+      }
+    },
     "Caution" : {
       "localizations" : {
         "da" : {
@@ -11509,6 +11617,18 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "注意"
+          }
+        }
+      }
+    },
+    "Change in the last hour" : {
+      "comment" : "Insulin effect measurement label",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Änderung in der letzten Stunde"
           }
         }
       }
@@ -13252,6 +13372,18 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "OK"
+          }
+        }
+      }
+    },
+    "Compares how glucose actually moves with what Loop expects from active insulin and carbs. It cannot tell missing insulin apart from more or faster carbs than entered. Display only; dosing is not changed." : {
+      "comment" : "Footer of the insulin effect detail screen",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vergleicht, wie sich der Blutzucker tatsächlich bewegt, mit dem, was Loop vom aktiven Insulin und den Kohlenhydraten erwartet. Fehlendes Insulin lässt sich dabei nicht von mehr oder schneller wirkenden Kohlenhydraten als eingegeben unterscheiden. Nur Anzeige; die Dosierung wird nicht geändert."
           }
         }
       }
@@ -19076,6 +19208,18 @@
         }
       }
     },
+    "Expected from insulin (1 h)" : {
+      "comment" : "Insulin effect measurement label",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vom Insulin erwartet (1 Std.)"
+          }
+        }
+      }
+    },
     "Export Critical Event Logs" : {
       "comment" : "The title of the export critical event logs in support",
       "extractionState" : "stale",
@@ -21831,6 +21975,18 @@
         }
       }
     },
+    "If in doubt, correct with a pen and replace the pod." : {
+      "comment" : "Insulin effect check list item",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Im Zweifel mit einem Pen korrigieren und den Pod wechseln."
+          }
+        }
+      }
+    },
     "If iOS Focus Mode is ON and Mute Alerts is OFF, Critical Alerts will still be delivered and non-Critical Alerts will be silenced until %1$@ is added to each Focus mode as an Allowed App." : {
       "comment" : "Focus modes descriptive text (1: app name)",
       "localizations" : {
@@ -22634,6 +22790,30 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "胰岛素输注"
+          }
+        }
+      }
+    },
+    "Insulin Effect" : {
+      "comment" : "Title of the insulin effect screens and status row",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Insulinwirkung"
+          }
+        }
+      }
+    },
+    "Insulin Effect Monitor" : {
+      "comment" : "Switch that turns the insulin effect monitor on",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Insulinwirkung überwachen"
           }
         }
       }
@@ -26222,6 +26402,18 @@
         }
       }
     },
+    "Lower values warn earlier but more often. A level is shown once it holds for two loop cycles in a row. \"Watch\" appears when one check is exceeded, \"Attention\" when they confirm each other or glucose above 180 mg/dL fell by at most a third of what the insulin of the last hour should have done. With more than 5 g of active carbs, at most \"Watch\"." : {
+      "comment" : "Footer of the insulin effect monitor thresholds",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Niedrigere Werte warnen früher, aber öfter. Eine Stufe wird angezeigt, sobald sie zwei Loop-Zyklen hintereinander besteht. „Beobachten“ erscheint, wenn eine Prüfung überschritten ist, „Achtung“, wenn sich die Prüfungen gegenseitig bestätigen oder ein Blutzucker über 180 mg/dL um höchstens ein Drittel dessen gefallen ist, was das Insulin der letzten Stunde hätte bewirken sollen. Bei mehr als 5 g aktiven Kohlenhydraten höchstens „Beobachten“."
+          }
+        }
+      }
+    },
     "Manage Permissions in Settings" : {
       "comment" : "Manage Permissions in Settings button text",
       "localizations" : {
@@ -26827,6 +27019,30 @@
         }
       }
     },
+    "Measure ketones if glucose stays high." : {
+      "comment" : "Insulin effect check list item",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ketone messen, wenn der Blutzucker hoch bleibt."
+          }
+        }
+      }
+    },
+    "Measurements" : {
+      "comment" : "Header of the insulin effect measurements",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Messwerte"
+          }
+        }
+      }
+    },
     "mg/dL" : {
       "comment" : "The short unit display string for milligrams of glucose per decilter",
       "localizations" : {
@@ -26948,6 +27164,18 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "mg/dL"
+          }
+        }
+      }
+    },
+    "Minimum active insulin" : {
+      "comment" : "Insulin effect threshold label",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mindestens aktives Insulin"
           }
         }
       }
@@ -29234,6 +29462,18 @@
         }
       }
     },
+    "Not available" : {
+      "comment" : "Insulin effect status when there is not enough current data",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nicht verfügbar"
+          }
+        }
+      }
+    },
     "Notification Delivery" : {
       "comment" : "Notification Delivery Status text",
       "localizations" : {
@@ -30306,6 +30546,18 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "覆盖预设置"
+          }
+        }
+      }
+    },
+    "Pod or site: wet, insulin smell, pain or redness?" : {
+      "comment" : "Insulin effect check list item",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pod oder Einstichstelle: nass, Insulingeruch, Schmerzen oder Rötung?"
           }
         }
       }
@@ -34124,6 +34376,18 @@
         }
       }
     },
+    "Reset to Defaults" : {
+      "comment" : "Button that resets the insulin effect thresholds",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Auf Standardwerte zurücksetzen"
+          }
+        }
+      }
+    },
     "Retrospective Correction" : {
       "comment" : "Title of the prediction input effect for retrospective correction",
       "localizations" : {
@@ -34370,6 +34634,18 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "重试"
+          }
+        }
+      }
+    },
+    "Rise not explained by insulin" : {
+      "comment" : "Insulin effect measurement label",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nicht durch Insulin erklärter Anstieg"
           }
         }
       }
@@ -34880,6 +35156,30 @@
         }
       }
     },
+    "Sensor rise" : {
+      "comment" : "Insulin effect measurement label",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Anstieg laut Sensor"
+          }
+        }
+      }
+    },
+    "Sensor rise beyond carbs" : {
+      "comment" : "Insulin effect threshold label",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sensoranstieg über KH hinaus"
+          }
+        }
+      }
+    },
     "Services" : {
       "comment" : "The title of the services section in settings",
       "localizations" : {
@@ -35322,6 +35622,18 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "显示Loop上一次的错误"
+          }
+        }
+      }
+    },
+    "Shows on the main screen and on the watch (\"!\") when glucose rises although insulin should lower it, e.g. because of a leaking pod. Display only; dosing is not changed." : {
+      "comment" : "Footer of the insulin effect monitor switch",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zeigt auf dem Hauptbildschirm und auf der Watch („!“) an, wenn der Blutzucker steigt, obwohl das Insulin ihn senken sollte, z. B. wegen eines undichten Pods. Nur Anzeige; die Dosierung wird nicht geändert."
           }
         }
       }
@@ -39617,6 +39929,18 @@
         }
       }
     },
+    "Unexplained rise" : {
+      "comment" : "Insulin effect threshold label",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unerklärter Anstieg"
+          }
+        }
+      }
+    },
     "Unknown" : {
       "comment" : "Event title displayed when StoredPumpEvent.title is not set\nThe default description to use when an entry has no dose description\nlabel for when the alert mute end time is unknown\nresult when time cannot be formatted",
       "localizations" : {
@@ -41375,6 +41699,42 @@
         }
       }
     },
+    "Warns when insulin seems not to work" : {
+      "comment" : "Descriptive text for the insulin effect monitor settings",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Warnt, wenn Insulin nicht zu wirken scheint"
+          }
+        }
+      }
+    },
+    "Watch: rising faster than expected" : {
+      "comment" : "Insulin effect status, first warning level",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Beobachten: steigt schneller als erwartet"
+          }
+        }
+      }
+    },
+    "Were the carbs entered correctly (amount and absorption time)?" : {
+      "comment" : "Insulin effect check list item",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wurden die Kohlenhydrate richtig eingegeben (Menge und Resorptionsdauer)?"
+          }
+        }
+      }
+    },
     "What are examples of Critical and Time Sensitive alerts?" : {
       "localizations" : {
         "da" : {
@@ -41435,6 +41795,18 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "紧急警告与时间敏感通知分别有哪些示例？"
+          }
+        }
+      }
+    },
+    "What to check" : {
+      "comment" : "Header of the insulin effect check list",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bitte prüfen"
           }
         }
       }
