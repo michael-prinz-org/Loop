@@ -56,7 +56,7 @@ extension GlucoseDisplayTier {
 
 extension GlucoseDisplayRange {
     /// Chart colour of `quantity`, for `PredictedGlucoseChart.glucoseColor`.
-    public func chartColor(for quantity: HKQuantity) -> UIColor {
+    public func chartColor(for quantity: LoopQuantity) -> UIColor {
         tier(for: quantity).chartColor
     }
 }

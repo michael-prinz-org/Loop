@@ -6,9 +6,9 @@
 //  Copyright © 2016 Nathan Racklyeft. All rights reserved.
 //
 
-import HealthKit
 import LoopCore
 import LoopKit
+import LoopAlgorithm
 import LoopKitUI
 import LoopUI
 import UIKit
@@ -23,6 +23,9 @@ private extension RefreshContext {
 class PredictionTableViewController: LoopChartsTableViewController, IdentifiableClass {
     private let log = OSLog(category: "PredictionTableViewController")
 
+    var settingsManager: SettingsManager!
+    var loopDataManager: LoopDataManager!
+
     override func viewDidLoad() {
         super.viewDidLoad()
 
@@ -34,10 +37,10 @@ class PredictionTableViewController: LoopChartsTableViewController, Identifiable
         let notificationCenter = NotificationCenter.default
 
         notificationObservers += [
-            notificationCenter.addObserver(forName: .LoopDataUpdated, object: deviceManager.loopManager, queue: nil) { [weak self] note in
-                let context = note.userInfo?[LoopDataManager.LoopUpdateContextKey] as! LoopDataManager.LoopUpdateContext.RawValue
+            notificationCenter.addObserver(forName: .LoopDataUpdated, object: nil, queue: nil) { [weak self] note in
+                let context = note.userInfo?[LoopDataManager.LoopUpdateContextKey] as! LoopUpdateContext.RawValue
                 DispatchQueue.main.async {
-                    switch LoopDataManager.LoopUpdateContext(rawValue: context) {
+                    switch LoopUpdateContext(rawValue: context) {
                     case .preferences?:
                         self?.refreshContext.formUnion([.status, .targets])
                     case .glucose?:
@@ -46,7 +49,9 @@ class PredictionTableViewController: LoopChartsTableViewController, Identifiable
                         break
                     }
 
-                    self?.reloadData(animated: true)
+                    Task {
+                        await self?.reloadData(animated: true)
+                    }
                 }
             },
         ]
@@ -70,7 +75,11 @@ class PredictionTableViewController: LoopChartsTableViewController, Identifiable
 
     private var retrospectiveGlucoseDiscrepancies: [GlucoseChange]?
 
-    private var totalRetrospectiveCorrection: HKQuantity?
+    private var totalRetrospectiveCorrection: LoopQuantity?
+
+    private var guardAndRunway: GuardAndRunwayOutput?
+
+    private var slowRetrospectiveCorrection: SlowRetrospectiveCorrectionOutput?
 
     private var refreshContext = RefreshContext.all
 
@@ -98,7 +107,7 @@ class PredictionTableViewController: LoopChartsTableViewController, Identifiable
         refreshContext = RefreshContext.all
     }
 
-    override func reloadData(animated: Bool = false) {
+    override func reloadData(animated: Bool = false) async {
         guard active && visible && !refreshContext.isEmpty else { return }
 
         refreshContext.remove(.size(.zero))
@@ -108,93 +117,90 @@ class PredictionTableViewController: LoopChartsTableViewController, Identifiable
         let date = Date(timeIntervalSinceNow: -TimeInterval(hours: 1))
         chartStartDate = calendar.nextDate(after: date, matching: components, matchingPolicy: .strict, direction: .backward) ?? date
 
-        let reloadGroup = DispatchGroup()
         var glucoseSamples: [StoredGlucoseSample]?
-        var totalRetrospectiveCorrection: HKQuantity?
-
-        if self.refreshContext.remove(.glucose) != nil {
-            reloadGroup.enter()
-            deviceManager.glucoseStore.getGlucoseSamples(start: self.chartStartDate, end: nil) { (result) -> Void in
-                switch result {
-                case .failure(let error):
-                    self.log.error("Failure getting glucose samples: %{public}@", String(describing: error))
-                    glucoseSamples = nil
-                case .success(let samples):
-                    glucoseSamples = samples
-                }
-                reloadGroup.leave()
-            }
-        }
+        var totalRetrospectiveCorrection: LoopQuantity?
 
         // For now, do this every time
         _ = self.refreshContext.remove(.status)
-        let selectedInputs = self.selectedInputs
-        let dynamicISFSelection = self.dynamicISFSelection
-        var loopUsesDynamicISF = false
-        var preview: DynamicISFPreview?
-        reloadGroup.enter()
-        deviceManager.loopManager.getLoopState { (manager, state) in
-            self.retrospectiveGlucoseDiscrepancies = state.retrospectiveGlucoseDiscrepancies
-            totalRetrospectiveCorrection = state.totalRetrospectiveCorrection
-            self.glucoseChart.glucoseColor = manager.settings.glucoseDisplayRange.chartColor(for:)
-            self.glucoseChart.setPredictedGlucoseValues(state.predictedGlucoseIncludingPendingInsulin ?? [])
+        let (algoInput, algoOutput) = await loopDataManager.algorithmDisplayState.asTuple
 
-            loopUsesDynamicISF = manager.isDynamicISFActive
-            do {
-                preview = try manager.predictGlucose(dynamicISFEnabled: dynamicISFSelection ?? loopUsesDynamicISF, using: selectedInputs, includingPendingInsulin: true)
-                self.glucoseChart.setAlternatePredictedGlucoseValues(preview?.prediction ?? [])
-            } catch {
-                self.refreshContext.update(with: .status)
-                self.glucoseChart.setAlternatePredictedGlucoseValues([])
-            }
-
-            if let lastPoint = self.glucoseChart.alternatePredictedGlucosePoints?.last?.y {
-                self.eventualGlucoseDescription = String(describing: lastPoint)
-            } else {
-                self.eventualGlucoseDescription = nil
-            }
-
-            if self.refreshContext.remove(.targets) != nil {
-                self.glucoseChart.targetGlucoseSchedule = manager.settings.glucoseTargetRangeSchedule
-            }
-
-            reloadGroup.leave()
+        if self.refreshContext.remove(.glucose) != nil, let algoInput {
+            glucoseSamples = algoInput.glucoseHistory.filterDateRange(self.chartStartDate, nil)
         }
 
-        reloadGroup.notify(queue: .main) {
-            if let glucoseSamples = glucoseSamples {
-                self.glucoseChart.setGlucoseValues(glucoseSamples)
-            }
-            self.charts.invalidateChart(atIndex: 0)
+        self.retrospectiveGlucoseDiscrepancies = algoOutput?.effects.retrospectiveGlucoseDiscrepancies.map(\.loopKit)
+        totalRetrospectiveCorrection = algoOutput?.effects.totalRetrospectiveCorrectionEffect.map { LoopQuantity(unit: .milligramsPerDeciliter, doubleValue: $0) }
+        self.guardAndRunway = algoOutput?.guardAndRunway
+        self.slowRetrospectiveCorrection = algoOutput?.slowRetrospectiveCorrection
 
-            if let totalRetrospectiveCorrection = totalRetrospectiveCorrection {
-                self.totalRetrospectiveCorrection = totalRetrospectiveCorrection
-            }
-            self.isDynamicISFActive = loopUsesDynamicISF
-            self.dynamicISFPreview = preview
+        self.glucoseChart.glucoseColor = self.settingsManager.loopSettings.glucoseDisplayRange.chartColor(for:)
+        let predictedGlucose = algoOutput?.predictedGlucose ?? []
+        self.glucoseChart.setPredictedGlucoseValues(predictedGlucose.map(\.loopKit))
 
-            self.charts.prerender()
+        if self.selectedInputs.contains(.guardAndRunway), let guardAndRunway = self.guardAndRunway, guardAndRunway.bandApplied {
+            self.glucoseChart.setGuardPredictedGlucoseValues(guardAndRunway.guarded(predictedGlucose).map(\.loopKit))
+        } else {
+            self.glucoseChart.setGuardPredictedGlucoseValues([])
+        }
 
-            self.tableView.beginUpdates()
-            for cell in self.tableView.visibleCells {
-                switch cell {
-                case let cell as ChartTableViewCell:
-                    cell.reloadChart()
+        do {
+            let sensitivityMultiplier = self.selectedInputs.contains(.slowRetrospectiveCorrection) ? self.slowRetrospectiveCorrection?.multiplier ?? 1 : 1
+            let glucose = try algoInput?.predictGlucose(effectsOptions: self.selectedInputs.algorithmEffectOptions, sensitivityMultiplier: sensitivityMultiplier) ?? []
+            self.glucoseChart.setAlternatePredictedGlucoseValues(glucose.map(\.loopKit))
+        } catch {
+            self.refreshContext.update(with: .status)
+            self.glucoseChart.setAlternatePredictedGlucoseValues([])
+        }
 
-                    if let indexPath = self.tableView.indexPath(for: cell) {
-                        self.tableView(self.tableView, updateTitleFor: cell, at: indexPath)
-                    }
-                case let cell as PredictionInputEffectTableViewCell:
-                    if let indexPath = self.tableView.indexPath(for: cell) {
-                        self.tableView(self.tableView, updateTextFor: cell, at: indexPath)
-                        self.tableView(self.tableView, updateDynamicISFFor: cell, at: indexPath)
-                    }
-                default:
-                    break
+        if let lastPoint = self.glucoseChart.alternatePredictedGlucosePoints?.last?.y {
+            let valueAttributedString = NSMutableAttributedString(string: String(describing: lastPoint.copy), attributes: [.font: UIFont.systemFont(ofSize: 22, weight: .semibold), .foregroundColor: ChartColorPalette.primary.glucoseTint])
+            let spacer = NSAttributedString(string: "\u{00a0}")
+            let unitAttributedString =  NSAttributedString(string: String(describing: lastPoint).replacingOccurrences(of: String(describing: lastPoint.copy), with: "").trimmingCharacters(in: .whitespacesAndNewlines), attributes: [.font: UIFont.systemFont(ofSize: 15, weight: .regular), .foregroundColor: ChartColorPalette.primary.glucoseTint])
+            
+            valueAttributedString.append(spacer)
+            valueAttributedString.append(unitAttributedString)
+            
+            self.eventualGlucoseDescription = valueAttributedString
+        } else {
+            self.eventualGlucoseDescription = nil
+        }
+
+        if self.refreshContext.remove(.targets) != nil {
+            self.glucoseChart.targetGlucoseSchedule = self.settingsManager.settings.glucoseTargetRangeSchedule
+        }
+
+        self.glucoseChart.scheduleOverride = loopDataManager.scheduleOverride
+        self.glucoseChart.preMealOverride = loopDataManager.preMealOverride
+
+        if let glucoseSamples = glucoseSamples {
+            self.glucoseChart.setGlucoseValues(glucoseSamples)
+        }
+        self.charts.invalidateChart(atIndex: 0)
+
+        if let totalRetrospectiveCorrection = totalRetrospectiveCorrection {
+            self.totalRetrospectiveCorrection = totalRetrospectiveCorrection
+        }
+
+        self.charts.prerender()
+
+        self.tableView.beginUpdates()
+        for cell in self.tableView.visibleCells {
+            switch cell {
+            case let cell as ChartTableViewCell:
+                cell.reloadChart()
+
+                if let indexPath = self.tableView.indexPath(for: cell) {
+                    self.tableView(self.tableView, updateTitleFor: cell, at: indexPath)
                 }
+            case let cell as PredictionInputEffectTableViewCell:
+                if let indexPath = self.tableView.indexPath(for: cell) {
+                    self.tableView(self.tableView, updateTextFor: cell, at: indexPath)
+                }
+            default:
+                break
             }
-            self.tableView.endUpdates()
         }
+        self.tableView.endUpdates()
     }
 
     // MARK: - UITableViewDataSource
@@ -202,25 +208,17 @@ class PredictionTableViewController: LoopChartsTableViewController, Identifiable
     private enum Section: Int, CaseIterable {
         case charts
         case inputs
-        case dynamicISF
     }
 
-    private var eventualGlucoseDescription: String?
+    private var eventualGlucoseDescription: NSAttributedString?
 
-    private var availableInputs: [PredictionInputEffect] = [.carbs, .insulin, .momentum, .retrospection, .suspend]
+    // Removed .suspend from this list; LoopAlgorithm needs updates to support this. Also review
+    // for better ways to support desired use cases. https://github.com/LoopKit/Loop/pull/2026
+    private lazy var availableInputs: [PredictionInputEffect] = [.carbs, .insulin, .momentum, .retrospection]
+        + (UserDefaults.standard.guardAndRunwayEnabled ? [.guardAndRunway] : [])
+        + (UserDefaults.standard.slowRetrospectiveCorrectionEnabled ? [.slowRetrospectiveCorrection] : [])
 
     private var selectedInputs = PredictionInputEffect.all
-
-    /// nil follows the loop's Dynamic ISF; a value previews the prediction with Dynamic ISF switched on or off.
-    private var dynamicISFSelection: Bool?
-
-    private var isDynamicISFActive = false
-
-    private var dynamicISFPreview: DynamicISFPreview?
-
-    private var isDynamicISFSelected: Bool {
-        dynamicISFSelection ?? isDynamicISFActive
-    }
 
     override func numberOfSections(in tableView: UITableView) -> Int {
         return Section.allCases.count
@@ -232,8 +230,6 @@ class PredictionTableViewController: LoopChartsTableViewController, Identifiable
             return 1
         case .inputs:
             return availableInputs.count
-        case .dynamicISF:
-            return 1
         }
     }
 
@@ -241,7 +237,6 @@ class PredictionTableViewController: LoopChartsTableViewController, Identifiable
         switch Section(rawValue: indexPath.section)! {
         case .charts:
             let cell = tableView.dequeueReusableCell(withIdentifier: ChartTableViewCell.className, for: indexPath) as! ChartTableViewCell
-            cell.contentView.layoutMargins.left = tableView.separatorInset.left
             cell.setChartGenerator(generator: { [weak self] (frame) in
                 return self?.charts.chart(atIndex: 0, frame: frame)?.view
             })
@@ -257,68 +252,6 @@ class PredictionTableViewController: LoopChartsTableViewController, Identifiable
             let cell = tableView.dequeueReusableCell(withIdentifier: PredictionInputEffectTableViewCell.className, for: indexPath) as! PredictionInputEffectTableViewCell
             self.tableView(tableView, updateTextFor: cell, at: indexPath)
             return cell
-        case .dynamicISF:
-            let cell = tableView.dequeueReusableCell(withIdentifier: PredictionInputEffectTableViewCell.className, for: indexPath) as! PredictionInputEffectTableViewCell
-            self.tableView(tableView, updateDynamicISFFor: cell, at: indexPath)
-            return cell
-        }
-    }
-
-    override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
-        guard case .dynamicISF? = Section(rawValue: section) else {
-            return nil
-        }
-        return NSLocalizedString("Shows the forecast with Dynamic ISF switched on or off, including its effect on carb absorption and retrospective correction. The gray dashed line stays the loop's forecast. Settings are not changed.", comment: "Footer of the Dynamic ISF preview on the predicted glucose screen")
-    }
-
-    private func tableView(_ tableView: UITableView, updateDynamicISFFor cell: PredictionInputEffectTableViewCell, at indexPath: IndexPath) {
-        guard case .dynamicISF? = Section(rawValue: indexPath.section) else {
-            return
-        }
-
-        cell.titleLabel?.text = NSLocalizedString("Dynamic ISF", comment: "Title of the Dynamic ISF preview on the predicted glucose screen")
-        cell.accessoryType = isDynamicISFSelected ? .checkmark : .none
-
-        var lines = [dynamicISFDescription]
-        if isDynamicISFSelected != isDynamicISFActive {
-            lines.append(NSLocalizedString("Preview only", comment: "Hint that the Dynamic ISF selection on the predicted glucose screen differs from the loop"))
-            if isDynamicISFSelected, UserDefaults.standard.integralRetrospectiveCorrectionEnabled {
-                lines.append(NSLocalizedString("Calculated with standard retrospective correction: switching Dynamic ISF on turns Integral Retrospective Correction off.", comment: "Hint on the predicted glucose screen when previewing Dynamic ISF while Integral Retrospective Correction is on"))
-            }
-        }
-        cell.subtitleLabel?.text = lines.joined(separator: "\n")
-    }
-
-    private var dynamicISFDescription: String {
-        guard isDynamicISFSelected else {
-            return NSLocalizedString("Profile insulin sensitivity", comment: "Dynamic ISF preview description when off")
-        }
-        guard let preview = dynamicISFPreview else {
-            return SettingsTableViewCell.NoValueString
-        }
-        if let value = preview.value {
-            let unit = glucoseChart.glucoseUnit
-            let formatter = QuantityFormatter(for: unit)
-            let format = { (sensitivity: Double) in
-                formatter.string(from: HKQuantity(unit: .milligramsPerDeciliter, doubleValue: sensitivity), includeUnit: false) ?? "?"
-            }
-            let unitString = QuantityFormatter(for: unit.unitDivided(by: .internationalUnit())).localizedUnitStringWithPlurality()
-            return String(format: NSLocalizedString("ISF now %1$@ (profile %2$@) %3$@, ratio %4$@", comment: "Dynamic ISF preview description (1: dynamic ISF, 2: profile ISF, 3: unit, 4: ratio)"),
-                          format(value.sensitivity), format(value.profileSensitivity), unitString, String(format: "%.2f", locale: .current, value.ratio))
-        }
-        switch preview.inactiveReason {
-        case .unsupportedInsulin?:
-            return NSLocalizedString("Not available for the pump's insulin", comment: "Dynamic ISF preview description for an unsupported insulin")
-        case .invalidRatioLimits?:
-            return NSLocalizedString("Minimum ratio must be below the maximum", comment: "Dynamic insulin sensitivity status with invalid limits")
-        case .missingTherapySettings?:
-            return NSLocalizedString("Insulin sensitivity or correction range missing", comment: "Dynamic insulin sensitivity status without therapy settings")
-        case .missingTotalDailyDose?:
-            return NSLocalizedString("No complete insulin data for the last 24 hours; using the profile", comment: "Dynamic insulin sensitivity status without total daily dose")
-        case .missingGlucose?:
-            return NSLocalizedString("No glucose in the last 15 minutes; using the profile", comment: "Dynamic insulin sensitivity status without recent glucose")
-        case .disabled?, .integralRetrospectiveCorrection?, nil:
-            return NSLocalizedString("Profile insulin sensitivity", comment: "Dynamic ISF preview description when off")
         }
     }
 
@@ -328,7 +261,13 @@ class PredictionTableViewController: LoopChartsTableViewController, Identifiable
         }
 
         if let eventualGlucose = eventualGlucoseDescription {
-            cell.setTitleLabelText(label: String(format: NSLocalizedString("Eventually %@", comment: "The subtitle format describing eventual glucose. (1: localized glucose value description)"), eventualGlucose))
+            let title = NSMutableAttributedString(string: NSLocalizedString("Eventually", comment: ""), attributes: [.font: UIFont.systemFont(ofSize: 15, weight: .regular)])
+            let spacer = NSAttributedString(string: "\u{00a0}")
+            
+            title.append(spacer)
+            title.append(eventualGlucose)
+            
+            cell.setTitleLabelText(label: title)
         } else {
             cell.setTitleLabelText(label: SettingsTableViewCell.NoValueString)
         }
@@ -348,10 +287,10 @@ class PredictionTableViewController: LoopChartsTableViewController, Identifiable
 
         if input == .retrospection,
             let lastDiscrepancy = retrospectiveGlucoseDiscrepancies?.last,
-            let currentGlucose = deviceManager.glucoseStore.latestGlucose
+            let currentGlucose = loopDataManager.latestGlucose
         {
             let formatter = QuantityFormatter(for: glucoseChart.glucoseUnit)
-            let predicted = HKQuantity(unit: glucoseChart.glucoseUnit, doubleValue: currentGlucose.quantity.doubleValue(for: glucoseChart.glucoseUnit) - lastDiscrepancy.quantity.doubleValue(for: glucoseChart.glucoseUnit))
+            let predicted = LoopQuantity(unit: glucoseChart.glucoseUnit, doubleValue: currentGlucose.quantity.doubleValue(for: glucoseChart.glucoseUnit) - lastDiscrepancy.quantity.doubleValue(for: glucoseChart.glucoseUnit))
             var values = [predicted, currentGlucose.quantity].map { formatter.string(from: $0) ?? "?" }
             formatter.numberFormatter.positivePrefix = formatter.numberFormatter.plusSign
             values.append(formatter.string(from: lastDiscrepancy.quantity) ?? "?")
@@ -367,7 +306,7 @@ class PredictionTableViewController: LoopChartsTableViewController, Identifiable
                 var totalEffectDisplay = "?"
                 if let totalEffect = self.totalRetrospectiveCorrection {
                     let integralEffectValue = totalEffect.doubleValue(for: glucoseChart.glucoseUnit) - lastDiscrepancy.quantity.doubleValue(for: glucoseChart.glucoseUnit)
-                    let integralEffect = HKQuantity(unit: glucoseChart.glucoseUnit, doubleValue: integralEffectValue)
+                    let integralEffect = LoopQuantity(unit: glucoseChart.glucoseUnit, doubleValue: integralEffectValue)
                     integralEffectDisplay = formatter.string(from: integralEffect) ?? "?"
                     totalEffectDisplay = formatter.string(from: totalEffect) ?? "?"
                 }
@@ -379,7 +318,39 @@ class PredictionTableViewController: LoopChartsTableViewController, Identifiable
             } else {
                 subtitleText = String(format: "%@\n%@", subtitleText, retro)
             }
-        
+
+            if guardAndRunway?.postLowRiseCutActive == true {
+                subtitleText += "\n" + NSLocalizedString("Rises reduced to 30% after a recent low (Guard + Runway)", comment: "Shown under retrospective correction while the guard and runway post-low rise cut is active")
+            }
+        }
+
+        if input == .guardAndRunway, let guardAndRunway {
+            let formatter = QuantityFormatter(for: glucoseChart.glucoseUnit)
+            func display(_ milligramsPerDeciliter: Double) -> String {
+                formatter.string(from: LoopQuantity(unit: .milligramsPerDeciliter, doubleValue: milligramsPerDeciliter)) ?? "?"
+            }
+            let guardText = guardAndRunway.bandApplied
+                ? String(format: NSLocalizedString("Low guard checks the forecast lowered up to %1$@ (dotted line, recent volatility %2$@)", comment: "Guard and runway band description. (1: The most the forecast the low guard checks is lowered)(2: Recent glucose volatility)"),
+                         display(guardAndRunway.bandDepth), display(guardAndRunway.volatility))
+                : NSLocalizedString("Low guard checks the forecast unchanged while carbs are active", comment: "Guard and runway band description when active carbs keep it off")
+            let runwayText = guardAndRunway.runwayShift > 0
+                ? String(format: NSLocalizedString("Automatic dosing target lowered %1$@", comment: "Guard and runway runway description. (1: How far the automatic dosing target is lowered)"),
+                         display(guardAndRunway.runwayShift))
+                : NSLocalizedString("Automatic dosing target not lowered", comment: "Guard and runway runway description when the target is not lowered")
+            subtitleText = String(format: "%@\n%@", guardText, runwayText)
+        }
+
+        if input == .slowRetrospectiveCorrection, let slowRetrospectiveCorrection {
+            let formatter = QuantityFormatter(for: glucoseChart.glucoseUnit)
+            formatter.numberFormatter.positivePrefix = formatter.numberFormatter.plusSign
+            let fractionDigits = glucoseChart.glucoseUnit == .milligramsPerDeciliter ? 1 : 2
+            formatter.numberFormatter.minimumFractionDigits = fractionDigits
+            formatter.numberFormatter.maximumFractionDigits = fractionDigits
+            let level = formatter.string(from: LoopQuantity(unit: .milligramsPerDeciliter, doubleValue: slowRetrospectiveCorrection.level)) ?? "?"
+            let multiplier = slowRetrospectiveCorrection.multiplier.formatted(.number.precision(.fractionLength(2)))
+            subtitleText = String(
+                format: NSLocalizedString("Insulin sensitivity × %1$@\nUnexplained change %2$@ per 5 min, weighted over about a day", comment: "Slow retrospective correction description. (1: The multiplier applied to insulin sensitivity)(2: The unexplained glucose change per 5 minutes)"),
+                multiplier, level)
         }
 
         cell.subtitleLabel?.text = subtitleText
@@ -391,34 +362,29 @@ class PredictionTableViewController: LoopChartsTableViewController, Identifiable
         switch Section(rawValue: indexPath.section)! {
         case .charts:
             return 275
-        case .inputs, .dynamicISF:
+        case .inputs:
             return 60
         }
     }
 
     override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
-        switch Section(rawValue: indexPath.section)! {
-        case .charts:
-            return
-        case .dynamicISF:
-            dynamicISFSelection = !isDynamicISFSelected
-            if let cell = tableView.cellForRow(at: indexPath) {
-                cell.accessoryType = isDynamicISFSelected ? .checkmark : .none
-            }
-        case .inputs:
-            let input = availableInputs[indexPath.row]
-            let isSelected = selectedInputs.contains(input)
+        guard Section(rawValue: indexPath.section) == .inputs else { return }
 
-            if let cell = tableView.cellForRow(at: indexPath) {
-                cell.accessoryType = !isSelected ? .checkmark : .none
-            }
+        let input = availableInputs[indexPath.row]
+        let isSelected = selectedInputs.contains(input)
 
-            selectedInputs.formSymmetricDifference(input)
+        if let cell = tableView.cellForRow(at: indexPath) {
+            cell.accessoryType = !isSelected ? .checkmark : .none
         }
+
+        selectedInputs.formSymmetricDifference(input)
 
         tableView.deselectRow(at: indexPath, animated: true)
 
         refreshContext.update(with: .status)
-        reloadData()
+
+        Task {
+            await reloadData()
+        }
     }
 }

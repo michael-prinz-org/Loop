@@ -7,7 +7,6 @@
 //
 
 import UIKit
-import HealthKit
 import SwiftUI
 import Intents
 import LoopCore
@@ -20,49 +19,86 @@ import os.log
 import Combine
 import WidgetKit
 
-
 private extension RefreshContext {
     static let all: Set<RefreshContext> = [.status, .glucose, .insulin, .carbs, .targets]
 }
 
+@MainActor
 final class StatusTableViewController: LoopChartsTableViewController {
 
     private let log = OSLog(category: "StatusTableViewController")
 
-    lazy var carbFormatter: QuantityFormatter = QuantityFormatter(for: .gram())
+    lazy var carbFormatter: QuantityFormatter = QuantityFormatter(for: .gram)
+    
+    lazy var insulinFormatter: QuantityFormatter = {
+        let formatter = QuantityFormatter(for: .internationalUnit)
+        formatter.numberFormatter.maximumFractionDigits = 2
+        return formatter
+    }()
 
     var onboardingManager: OnboardingManager!
 
     var testingScenariosManager: TestingScenariosManager!
 
-    var automaticDosingStatus: AutomaticDosingStatus!
-    
     var alertPermissionsChecker: AlertPermissionsChecker!
+
+    var settingsManager: SettingsManager!
+
+    var temporaryPresetsManager: TemporaryPresetsManager!
+
+    var loopManager: LoopDataManager!
 
     var alertMuter: AlertMuter!
 
     var supportManager: SupportManager!
 
+    var diagnosticReportGenerator: DiagnosticReportGenerator!
+
+    var analyticsServicesManager: AnalyticsServicesManager?
+
+    var servicesManager: ServicesManager!
+
+    var simulatedData: SimulatedData!
+
+    var carbStore: CarbStore!
+
+    var doseStore: DoseStore!
+
+    var criticalEventLogExportManager: CriticalEventLogExportManager!
+    
+    var statusTableViewModel: StatusTableViewModel!
+    
     lazy private var cancellables = Set<AnyCancellable>()
+    
+    var statusBarBackgroundView: UIView?
 
     override func viewDidLoad() {
 
         super.viewDidLoad()
-        
-        setupToolbarItems()
-        
+      
+        statusTableViewModel.settingsViewModel.delegate = self
+        statusTableViewModel.settingsViewModel.servicesViewModel.delegate = self
+        statusTableViewModel.settingsViewModel.pumpManagerSettingsViewModel.didTap = { [weak self] in
+            self?.onPumpTapped()
+        }
+        statusTableViewModel.settingsViewModel.pumpManagerSettingsViewModel.didTapAdd = { [weak self] in
+            self?.addPumpManager(withIdentifier: $0.identifier)
+        }
+        statusTableViewModel.settingsViewModel.cgmManagerSettingsViewModel.didTap = { [weak self] in
+            self?.onCGMTapped()
+        }
+        statusTableViewModel.settingsViewModel.cgmManagerSettingsViewModel.didTapAdd = { [weak self] in
+            self?.addCGMManager(withIdentifier: $0.identifier)
+        }
+
         tableView.register(BolusProgressTableViewCell.nib(), forCellReuseIdentifier: BolusProgressTableViewCell.className)
-        tableView.register(AlertPermissionsDisabledWarningCell.self, forCellReuseIdentifier: AlertPermissionsDisabledWarningCell.className)
-        tableView.register(MuteAlertsWarningCell.self, forCellReuseIdentifier: MuteAlertsWarningCell.className)
+        tableView.register(InsulinSuspendedTableViewCell.nib(), forCellReuseIdentifier: InsulinSuspendedTableViewCell.className)
+        tableView.register(RecentGlucoseTableViewCell.nib(), forCellReuseIdentifier: RecentGlucoseTableViewCell.className)
         tableView.register(InsulinEffectCell.self, forCellReuseIdentifier: InsulinEffectCell.className)
         tableView.register(ChartTimeWindowCell.self, forCellReuseIdentifier: ChartTimeWindowCell.className)
         tableView.register(ActiveInsulinAndCarbsCell.self, forCellReuseIdentifier: ActiveInsulinAndCarbsCell.className)
 
-        if FeatureFlags.predictedGlucoseChartClampEnabled {
-            statusCharts.glucose.glucoseDisplayRange = LoopConstants.glucoseChartDefaultDisplayBoundClamped
-        } else {
-            statusCharts.glucose.glucoseDisplayRange = LoopConstants.glucoseChartDefaultDisplayBound
-        }
+        applyDisplayPreferences()
 
         registerPumpManager()
         registerCGMManager()
@@ -70,10 +106,19 @@ final class StatusTableViewController: LoopChartsTableViewController {
         let notificationCenter = NotificationCenter.default
 
         notificationObservers += [
-            notificationCenter.addObserver(forName: .LoopDataUpdated, object: deviceManager.loopManager, queue: nil) { [weak self] note in
-                let rawContext = note.userInfo?[LoopDataManager.LoopUpdateContextKey] as! LoopDataManager.LoopUpdateContext.RawValue
-                let context = LoopDataManager.LoopUpdateContext(rawValue: rawContext)
-                DispatchQueue.main.async {
+            notificationCenter.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self, self.displayPreferencesSnapshot != self.currentDisplayPreferences else { return }
+                    self.applyDisplayPreferences()
+                    self.refreshContext = RefreshContext.all
+                    self.tableView.reloadSections(IndexSet(integer: Section.charts.rawValue), with: .none)
+                    Task { await self.reloadData() }
+                }
+            },
+            notificationCenter.addObserver(forName: .LoopDataUpdated, object: nil, queue: nil) { note in
+                let rawContext = note.userInfo?[LoopDataManager.LoopUpdateContextKey] as! LoopUpdateContext.RawValue
+                let context = LoopUpdateContext(rawValue: rawContext)
+                Task { @MainActor [weak self] in
                     switch context {
                     case .none, .insulin?:
                         self?.refreshContext.formUnion([.status, .insulin])
@@ -83,54 +128,92 @@ final class StatusTableViewController: LoopChartsTableViewController {
                         self?.refreshContext.update(with: .carbs)
                     case .glucose?:
                         self?.refreshContext.formUnion([.glucose, .carbs])
-                    case .loopFinished?:
-                        self?.refreshContext.update(with: .insulin)
+                    case .forecast?:
+                        self?.refreshContext.update(with: .glucose)
                     }
 
                     self?.hudView?.loopCompletionHUD.loopInProgress = false
-                    self?.log.debug("[reloadData] from notification with context %{public}@", String(describing: context))
-                    self?.reloadData(animated: true)
+                    await self?.reloadData(animated: true)
                 }
             },
-            notificationCenter.addObserver(forName: .LoopRunning, object: deviceManager.loopManager, queue: nil) { [weak self] _ in
-                DispatchQueue.main.async {
+            notificationCenter.addObserver(forName: .LoopRunning, object: nil, queue: nil) { _ in
+                Task { @MainActor [weak self] in
                     self?.hudView?.loopCompletionHUD.loopInProgress = true
                 }
             },
-            notificationCenter.addObserver(forName: .PumpManagerChanged, object: deviceManager, queue: nil) { [weak self] (notification: Notification) in
-                DispatchQueue.main.async {
+            notificationCenter.addObserver(forName: .LoopCycleCompleted, object: nil, queue: nil) { _ in
+                Task { @MainActor [weak self] in
+                    self?.hudView?.loopCompletionHUD.loopInProgress = false
+                }
+            },
+            notificationCenter.addObserver(forName: .PumpManagerChanged, object: deviceManager, queue: nil) { (notification: Notification) in
+                Task { @MainActor [weak self] in
                     self?.registerPumpManager()
                     self?.configurePumpManagerHUDViews()
-                    self?.updateToolbarItems()
+                    await self?.reloadData()
                 }
             },
-            notificationCenter.addObserver(forName: .CGMManagerChanged, object: deviceManager, queue: nil) { [weak self] (notification: Notification) in
-                DispatchQueue.main.async {
+            notificationCenter.addObserver(forName: .CGMManagerChanged, object: deviceManager, queue: nil) { (notification: Notification) in
+                Task { @MainActor [weak self] in
                     self?.registerCGMManager()
                     self?.configureCGMManagerHUDViews()
-                    self?.updateToolbarItems()
+                    await self?.reloadData()
                 }
             },
-            notificationCenter.addObserver(forName: .PumpEventsAdded, object: deviceManager, queue: nil) { [weak self] (notification: Notification) in
-                DispatchQueue.main.async {
+            notificationCenter.addObserver(forName: .PumpEventsAdded, object: deviceManager, queue: nil) { (notification: Notification) in
+                Task { @MainActor [weak self] in
                     self?.refreshContext.update(with: .insulin)
-                    self?.reloadData(animated: true)
+                    await self?.reloadData(animated: true)
                 }
             },
         ]
 
-        automaticDosingStatus.$automaticDosingEnabled
-            .receive(on: DispatchQueue.main)
-            .sink { self.automaticDosingStatusChanged($0) }
-            .store(in: &cancellables)
+        withObservationTracking(of: self.settingsManager.dosingEnabled) { [weak self] enabled in
+            self?.automaticDosingStatusChanged(enabled)
+        }
 
         alertMuter.$configuration
             .removeDuplicates()
-            .receive(on: RunLoop.main)
             .dropFirst()
             .sink { _ in
-                self.refreshContext.update(with: .status)
-                self.reloadData(animated: true)
+                Task { @MainActor in
+                    self.refreshContext.update(with: .status)
+                    await self.reloadData(animated: true)
+                }
+            }
+            .store(in: &cancellables)
+
+        // A CGM's session starting or ending changes its status highlight
+        // without a glucose reading to refresh the HUD.
+        deviceManager.$cgmHasValidSensorSession
+            .removeDuplicates()
+            .dropFirst()
+            .sink { _ in
+                Task { @MainActor in
+                    self.refreshContext.update(with: .status)
+                    await self.reloadData(animated: true)
+                }
+            }
+            .store(in: &cancellables)
+        
+        loopManager.$lastLoopCompleted
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] lastLoopCompleted in
+                self?.hudView?.loopCompletionHUD.lastLoopCompleted = lastLoopCompleted
+            }
+            .store(in: &cancellables)
+        
+        loopManager.$publishedMostRecentGlucoseDataDate
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] mostRecentGlucoseDataDate in
+                self?.hudView?.loopCompletionHUD.mostRecentGlucoseDataDate = mostRecentGlucoseDataDate
+            }
+            .store(in: &cancellables)
+        
+        loopManager.$publishedMostRecentPumpDataDate
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] mostRecentPumpDataDate in
+                self?.hudView?.loopCompletionHUD.mostRecentPumpDataDate = mostRecentPumpDataDate
             }
             .store(in: &cancellables)
 
@@ -142,12 +225,11 @@ final class StatusTableViewController: LoopChartsTableViewController {
         tableView.estimatedRowHeight = 74
 
         // Estimate an initial value
-        landscapeMode = Self.isCompactHeight
+        landscapeMode = ActionTabBarMetrics.isCompactHeight
 
         addScenarioStepGestureRecognizers()
 
-        tableView.backgroundColor = .secondarySystemBackground
-    
+        setupPresetsStatusBar()
     }
 
     override func didReceiveMemoryWarning() {
@@ -159,26 +241,26 @@ final class StatusTableViewController: LoopChartsTableViewController {
     }
 
     private var appearedOnce = false
-
+    
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
 
         navigationController?.setNavigationBarHidden(true, animated: animated)
-        navigationController?.setToolbarHidden(false, animated: animated)
+        navigationController?.setToolbarHidden(true, animated: animated)
         
-        updateToolbarItems()
-
         alertPermissionsChecker.checkNow()
 
         updateBolusProgress()
 
         onboardingManager.$isComplete
             .merge(with: onboardingManager.$isSuspended)
-            .receive(on: RunLoop.main)
             .sink { [weak self] _ in
-                self?.refreshContext.update(with: .status)
-                self?.reloadData(animated: true)
-                self?.updateToolbarItems()
+                guard let self else { return }
+                Task { @MainActor in
+                    self.statusTableViewModel.settingsViewModel.isOnboardingComplete = self.onboardingManager.isComplete
+                    self.refreshContext.update(with: .status)
+                    await self.reloadData(animated: true)
+                }
             }
             .store(in: &cancellables)
     }
@@ -189,15 +271,15 @@ final class StatusTableViewController: LoopChartsTableViewController {
 
         if !appearedOnce {
             appearedOnce = true
-            DispatchQueue.main.async {
+            Task { @MainActor in
                 self.log.debug("[reloadData] after HealthKit authorization")
-                self.reloadData()
+                await self.reloadData()
             }
         }
 
         onscreen = true
 
-        deviceManager.analyticsServicesManager.didDisplayStatusScreen()
+        analyticsServicesManager?.didDisplayStatusScreen()
 
         deviceManager.checkDeliveryUncertaintyState()
     }
@@ -246,39 +328,56 @@ final class StatusTableViewController: LoopChartsTableViewController {
     var onscreen: Bool = false {
         didSet {
             updateHUDActive()
+            loopManager.startGlucoseValueStalenessTimerIfNeeded()
         }
     }
-
+    
     private var bolusState: PumpManagerStatus.BolusState = .noBolus {
         didSet {
             if oldValue != bolusState {
                 switch bolusState {
-                case .inProgress(let dose):
-                    guard case .inProgress = oldValue else {
-                        // Bolus starting
-                        bolusProgressReporter = deviceManager.pumpManager?.createBolusProgressReporter(reportingOn: DispatchQueue.main)
-                        // If there is an existing bolus progressCell, update its dose values now in case the app is currently in the
-                        // background as otherwise these values won't get initialized and can contain stale data from some earlier bolus.
-                        if let progressCell = tableView.cellForRow(at: IndexPath(row: StatusRow.status.rawValue, section: Section.status.rawValue)) as? BolusProgressTableViewCell {
-                            progressCell.totalUnits = dose.programmedUnits
-                            progressCell.deliveredUnits = 0
-                        }
+                case .inProgress(let doseNew):
+                    if case .inProgress(let doseOld) = oldValue, doseNew.syncIdentifier == doseOld.syncIdentifier {
                         break
+                    }
+                    // A different bolus is being delivered. This includes starting one straight out of
+                    // .canceling: the reporter still tracks the bolus that was just stopped, and reusing
+                    // it reports that bolus's delivered units against the new bolus's programmed units.
+                    bolusProgressReporter = deviceManager.pumpManager?.createBolusProgressReporter(reportingOn: DispatchQueue.main)
+                    // A bolus that starts while the previous one's "canceled" row is still showing must
+                    // take the row over, or there is nothing to tap to stop it.
+                    canceledDose = nil
+                    // Seed any visible cell, which otherwise keeps the previous bolus's values until the
+                    // first progress callback — and gets none at all while the app is in the background.
+                    if let progressCell = tableView.cellForRow(at: IndexPath(row: StatusRow.status.rawValue, section: Section.status.rawValue)) as? BolusProgressTableViewCell {
+                        progressCell.configuration = .bolusing(delivered: 0, ofTotalVolume: doseNew.programmedUnits)
                     }
                 default:
                     break
                 }
-                refreshContext.update(with: .status)
-                reloadData(animated: true)
             }
         }
+    }
+    
+    private func setupPresetsStatusBar() {
+        let backgroundContainerView = UIView()
+        backgroundContainerView.backgroundColor = .systemBackground
+        let statusBarBackgroundView = UIView(frame: CGRect(x: 0, y: 0, width: view.bounds.width, height: 0))
+        statusBarBackgroundView.autoresizingMask = .flexibleWidth
+        self.statusBarBackgroundView = statusBarBackgroundView
+        backgroundContainerView.addSubview(statusBarBackgroundView)
+        tableView.backgroundView = backgroundContainerView
+        
+        updateStatusBar()
     }
 
     private var bolusProgressReporter: DoseProgressReporter?
 
     private func updateBolusProgress() {
         if let cell = tableView.cellForRow(at: IndexPath(row: StatusRow.status.rawValue, section: Section.status.rawValue)) as? BolusProgressTableViewCell {
-            cell.deliveredUnits = bolusProgressReporter?.progress.deliveredUnits
+            if case let .bolusing(_, total) = cell.configuration {
+                cell.configuration = .bolusing(delivered: bolusProgressReporter?.progress.deliveredUnits, ofTotalVolume: total)
+            }
         }
     }
 
@@ -286,98 +385,24 @@ final class StatusTableViewController: LoopChartsTableViewController {
         deviceManager.pumpManagerHUDProvider?.visible = active && onscreen
     }
 
-    private lazy var carbsItem = makeToolbarItem(title: NSLocalizedString("Add Meal", comment: "The label of the carb entry button"), image: UIImage(named: "carbs"), tintColor: .carbTintColor, action: #selector(userTappedAddCarbs))
-    private lazy var bolusItem = makeToolbarItem(title: NSLocalizedString("Bolus", comment: "The label of the bolus entry button"), image: UIImage(named: "bolus"), tintColor: .insulinTintColor, action: #selector(presentBolusScreen))
-    private lazy var settingsItem = makeToolbarItem(title: NSLocalizedString("Settings", comment: "The label of the settings button"), image: UIImage(named: "settings"), tintColor: .secondaryLabel, action: #selector(onSettingsTapped))
-    private lazy var preMealItem = makeToolbarItem(title: NSLocalizedString("Pre-Meal Targets", comment: "The label of the pre-meal mode toggle button"), image: UIImage.preMealImage(selected: false), tintColor: .carbTintColor, action: #selector(premealButtonTapped(_:)))
-    private lazy var workoutItem = makeToolbarItem(title: NSLocalizedString("Workout Targets", comment: "The label of the workout mode toggle button"), image: UIImage.workoutImage(selected: false), tintColor: .glucoseTintColor, action: #selector(toggleWorkoutMode(_:)))
-
-    private func makeToolbarItem(title: String, image: UIImage?, tintColor: UIColor, action: Selector) -> UIBarButtonItem {
-        let item = UIBarButtonItem(image: image, style: .plain, target: self, action: action)
-        item.title = title
-        item.tintColor = tintColor
-        return item
-    }
-
-    private func setupToolbarItems() {
-        func flexibleSpace() -> UIBarButtonItem {
-            UIBarButtonItem(barButtonSystemItem: .flexibleSpace, target: nil, action: nil)
-        }
-
-        if #available(iOS 26, *) {
-            toolbarItems = [carbsItem, preMealItem, bolusItem, workoutItem, settingsItem]
-        } else {
-            toolbarItems = [
-                carbsItem,
-                flexibleSpace(),
-                preMealItem,
-                flexibleSpace(),
-                bolusItem,
-                flexibleSpace(),
-                workoutItem,
-                flexibleSpace(),
-                settingsItem
-            ]
-        }
-#if compiler(>=6.4)
-        if #available(iOS 27, *) {
-            for item in [carbsItem, preMealItem, bolusItem, workoutItem, settingsItem] {
-                item.isPaddingRemoved = true
-            }
-            settingsItem.visibilityPriority = .high
-        }
-#endif
-    }
-
-    private func updateToolbarItems() {
-        let isPumpOnboarded = onboardingManager.isComplete || deviceManager.pumpManager?.isOnboarded == true
-
-        carbsItem.isEnabled = isPumpOnboarded
-        bolusItem.isEnabled = isPumpOnboarded
-
-        let preMealSelected = preMealMode == true && preMealModeAllowed
-        updateToggleItem(preMealItem, image: UIImage.preMealImage(selected: preMealSelected), selected: preMealSelected, isEnabled: preMealModeAllowed)
-        let workoutSelected = workoutMode == true && workoutModeAllowed
-        updateToggleItem(workoutItem, image: UIImage.workoutImage(selected: workoutSelected), selected: workoutSelected, isEnabled: workoutModeAllowed)
-    }
-
-    private func updateToggleItem(_ item: UIBarButtonItem, image: UIImage?, selected: Bool, isEnabled: Bool) {
-        item.image = image
-        item.isEnabled = isEnabled
-        if selected {
-            item.accessibilityTraits.insert(.selected)
-            item.accessibilityHint = NSLocalizedString("Disables", comment: "The action hint of the workout mode toggle button when enabled")
-        } else {
-            item.accessibilityTraits.remove(.selected)
-            item.accessibilityHint = NSLocalizedString("Enables", comment: "The action hint of the workout mode toggle button when disabled")
-        }
-    }
-
     public var basalDeliveryState: PumpManagerStatus.BasalDeliveryState? = nil {
         didSet {
             if oldValue != basalDeliveryState {
-                log.debug("New basalDeliveryState: %@", String(describing: basalDeliveryState))
-                refreshContext.update(with: .status)
-                reloadData(animated: true)
+                Task { @MainActor in
+                    log.debug("New basalDeliveryState: %@", String(describing: basalDeliveryState))
+                    hudView?.loopCompletionHUD.loopIconClosed = deviceManager.isAutomaticDosingActive
+                    refreshContext.update(with: .status)
+                    await reloadData(animated: true)
+                }
             }
         }
     }
 
     // Charts only, for compact height (an iPhone in landscape). Should not be updated outside of reloadData().
-    private var landscapeMode = false
-
-    private static var isCompactHeight: Bool {
-        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-        let scene = scenes.first { $0.windows.contains { $0.isKeyWindow } }
-            ?? scenes.first { $0.activationState == .foregroundActive }
-            ?? scenes.first
-        return scene?.traitCollection.verticalSizeClass == .compact
-    }
-
-    // With a vertical status bar there is no top safe area inset, so keep the first row clear of the display corners.
-    private var cornerClearanceTopInset: CGFloat {
-        guard #available(iOS 26.0, *), let window = view.window else { return 0 }
-        return max(0, window.edgeInsets(for: .safeArea(cornerAdaptation: .vertical)).top - window.safeAreaInsets.top)
+    private var landscapeMode = false {
+        didSet {
+            setupPresetsStatusBar()
+        }
     }
 
     private var lastLoopError: Error?
@@ -386,8 +411,18 @@ final class StatusTableViewController: LoopChartsTableViewController {
 
     private var refreshContext = RefreshContext.all
 
+    private var shouldShowPresets: Bool {
+        presetsRowMode.hasRow
+    }
+    
     private var shouldShowHUD: Bool {
         return !landscapeMode
+    }
+
+    // With a vertical status bar there is no top safe area inset, so keep the first row clear of the display corners.
+    private var cornerClearanceTopInset: CGFloat {
+        guard #available(iOS 26.0, *), let window = view.window else { return 0 }
+        return max(0, window.edgeInsets(for: .safeArea(cornerAdaptation: .vertical)).top - window.safeAreaInsets.top)
     }
 
     private func updateTopContentInset() {
@@ -426,6 +461,34 @@ final class StatusTableViewController: LoopChartsTableViewController {
     override func createChartsManager() -> ChartsManager {
         return statusCharts
     }
+    
+    private var deviceIssue: Bool {
+        // includes when devices are in signal loss, even though that is recoverable
+        deviceManager.cgmManager == nil || deviceManager.cgmManager?.isInoperable == true || deviceManager.cgmManager?.inSignalLoss == true || deviceManager.pumpManager == nil || deviceManager.pumpManager?.isInoperable == true || deviceManager.pumpManager?.inSignalLoss == true || deviceManager.hasBluetoothIssue
+    }
+
+    private var displayPreferencesSnapshot: [AnyHashable] = []
+
+    private var currentDisplayPreferences: [AnyHashable] {
+        let defaults = UserDefaults.standard
+        return [
+            defaults.bool(forKey: DisplayPreference.nowLine),
+            defaults.bool(forKey: DisplayPreference.fixedGlucoseScale)
+        ]
+    }
+
+    private func applyDisplayPreferences() {
+        displayPreferencesSnapshot = currentDisplayPreferences
+        let defaults = UserDefaults.standard
+        ChartDisplayOptions.showsNowLine = defaults.bool(forKey: DisplayPreference.nowLine)
+        statusCharts.glucose.usesFixedScale = defaults.bool(forKey: DisplayPreference.fixedGlucoseScale)
+        if FeatureFlags.predictedGlucoseChartClampEnabled {
+            statusCharts.glucose.glucoseDisplayRange = LoopConstants.glucoseChartDefaultDisplayBoundClamped
+        } else {
+            statusCharts.glucose.glucoseDisplayRange = LoopConstants.glucoseChartDefaultDisplayBound
+        }
+        StatusChartsManager.ChartIndex.allCases.forEach { statusCharts.invalidateChart(atIndex: $0.rawValue) }
+    }
 
     private func updateChartDateRange() {
         // How far back should we show data? The chart time window, or the screen size, decides the visible hours; the charts scroll back over `StatusChartLayout.scrollableHistory`.
@@ -435,7 +498,7 @@ final class StatusTableViewController: LoopChartsTableViewController {
             now: Date(),
             plotWidth: size.width - charts.fixedHorizontalMargin,
             landscapePlotWidth: max(size.width, size.height) - charts.fixedHorizontalMargin,
-            futureHours: ceil(deviceManager.doseStore.longestEffectDuration.hours)
+            futureHours: ceil(doseStore.longestEffectDuration.hours)
         )
         chartVisibleHours = layout.visibleHours
         chartContentHours = layout.contentHours
@@ -449,7 +512,7 @@ final class StatusTableViewController: LoopChartsTableViewController {
         charts.startDate = chartStartDate
         charts.maxEndDate = chartStartDate.addingTimeInterval(.hours(chartContentHours))
         charts.updateEndDate(charts.maxEndDate)
-        charts.xAxisStepHours = layout.axisStepHours
+        charts.labelStepHours = layout.axisStepHours
     }
 
     // MARK: - Chart time window
@@ -466,7 +529,7 @@ final class StatusTableViewController: LoopChartsTableViewController {
             // A context, so a reload already running reloads again afterwards with the new window.
             refreshContext.update(with: .status)
             log.debug("[reloadData] for chart time window change")
-            reloadData()
+            Task { await reloadData() }
         }
     }
 
@@ -541,17 +604,22 @@ final class StatusTableViewController: LoopChartsTableViewController {
         }
     }
 
-    override func reloadData(animated: Bool = false) {
+    }
+
+    override func reloadData(animated: Bool = false) async {
         dispatchPrecondition(condition: .onQueue(.main))
 
         guard view.window != nil else {
             return
         }
-
+        
         // This should be kept up to date immediately
-        hudView?.loopCompletionHUD.lastLoopCompleted = deviceManager.loopManager.lastLoopCompleted
+        hudView?.loopCompletionHUD.lastLoopCompleted = loopManager.lastLoopCompleted
+        hudView?.loopCompletionHUD.deviceIssue = deviceIssue
+        hudView?.loopCompletionHUD.mostRecentGlucoseDataDate = loopManager.mostRecentGlucoseDataDate
+        hudView?.loopCompletionHUD.mostRecentPumpDataDate = loopManager.mostRecentPumpDataDate
 
-        guard !reloading && !deviceManager.authorizationRequired else {
+        guard !reloading else {
             return
         }
 
@@ -576,257 +644,195 @@ final class StatusTableViewController: LoopChartsTableViewController {
         log.debug("Reloading data with context: %@", String(describing: refreshContext))
 
         let currentContext = refreshContext
-        var retryContext: Set<RefreshContext> = []
         refreshContext = []
         reloading = true
 
-        let reloadGroup = DispatchGroup()
         var glucoseSamples: [StoredGlucoseSample]?
         var predictedGlucoseValues: [GlucoseValue]?
         var iobValues: [InsulinValue]?
         var doseEntries: [DoseEntry]?
         var totalDelivery: Double?
         var cobValues: [CarbValue]?
-        var carbsOnBoard: HKQuantity?
+        var carbsOnBoard: LoopQuantity?
         let startDate = charts.startDate
-        let basalDeliveryState = self.basalDeliveryState
-        let automaticDosingEnabled = automaticDosingStatus.automaticDosingEnabled
+        let automaticDosingEnabled = settingsManager.dosingEnabled
 
-        // TODO: Don't always assume currentContext.contains(.status)
-        reloadGroup.enter()
-        deviceManager.loopManager.getLoopState { (manager, state) -> Void in
-            predictedGlucoseValues = state.predictedGlucoseIncludingPendingInsulin ?? []
+        let state = await loopManager.algorithmDisplayState
+        predictedGlucoseValues = state.output?.predictedGlucose.map(\.loopKit) ?? []
 
-            // Retry this refresh again if predicted glucose isn't available
-            if state.predictedGlucose == nil {
-                retryContext.update(with: .status)
-            }
-
-            /// Update the status HUDs immediately
-            let lastLoopError = state.error
-
-            // Net basal rate HUD
-            let netBasal: NetBasal?
-            if let basalSchedule = manager.basalRateScheduleApplyingOverrideHistory {
-                netBasal = basalDeliveryState?.getNetBasal(basalSchedule: basalSchedule, settings: manager.settings)
-            } else {
-                netBasal = nil
-            }
-            self.log.debug("Update net basal to %{public}@", String(describing: netBasal))
-
-            DispatchQueue.main.async {
-                self.lastLoopError = lastLoopError
-
-                if let netBasal = netBasal {
-                    self.hudView?.pumpStatusHUD.basalRateHUD.setNetBasalRate(netBasal.rate, percent: netBasal.percent, at: netBasal.start)
-                }
-            }
-
-            if currentContext.contains(.carbs) {
-                reloadGroup.enter()
-                self.deviceManager.carbStore.getCarbsOnBoardValues(start: startDate, end: nil, effectVelocities: state.insulinCounteractionEffects) { (result) in
-                    switch result {
-                    case .failure(let error):
-                        self.log.error("CarbStore failed to get carbs on board values: %{public}@", String(describing: error))
-                        retryContext.update(with: .carbs)
-                        cobValues = []
-                    case .success(let values):
-                        cobValues = values
-                    }
-                    reloadGroup.leave()
-                }
-            }
-            // always check for cob
-            carbsOnBoard = state.carbsOnBoard?.quantity
-
-            reloadGroup.leave()
+        /// Update the status HUDs immediately
+        let lastLoopError: Error?
+        if let output = state.output, case .failure(let error) = output.recommendationResult {
+            lastLoopError = error
+        } else {
+            lastLoopError = nil
         }
 
+        self.lastLoopError = lastLoopError
+
+        if let automatedTreatmentState = loopManager.automatedTreatmentState {
+            self.hudView?.pumpStatusHUD.basalRateHUD.setAutomatedTreatmentState(automatedTreatmentState)
+        }
+
+        if currentContext.contains(.carbs) {
+            cobValues = await loopManager.dynamicCarbsOnBoard(from: startDate)
+        }
+
+        // always check for cob
+        carbsOnBoard = loopManager.activeCarbs?.quantity
+
         if currentContext.contains(.glucose) {
-            reloadGroup.enter()
-            deviceManager.glucoseStore.getGlucoseSamples(start: startDate, end: nil) { (result) -> Void in
-                switch result {
-                case .failure(let error):
-                    self.log.error("Failure getting glucose samples: %{public}@", String(describing: error))
-                    glucoseSamples = nil
-                case .success(let samples):
-                    glucoseSamples = samples
-                }
-                reloadGroup.leave()
+            do {
+                glucoseSamples = try await loopManager.glucoseStore.getGlucoseSamples(start: startDate, end: nil)
+            } catch {
+                self.log.error("Failure getting glucose samples: %{public}@", String(describing: error))
+                glucoseSamples = nil
             }
         }
 
         if currentContext.contains(.insulin) {
-            reloadGroup.enter()
-            deviceManager.doseStore.getInsulinOnBoardValues(start: startDate, end: nil, basalDosingEnd: nil) { (result) -> Void in
-                switch result {
-                case .failure(let error):
-                    self.log.error("DoseStore failed to get insulin on board values: %{public}@", String(describing: error))
-                    retryContext.update(with: .insulin)
-                    iobValues = []
-                case .success(let values):
-                    iobValues = values
-                }
-                reloadGroup.leave()
-            }
-
-            reloadGroup.enter()
-            deviceManager.doseStore.getNormalizedDoseEntries(start: startDate, end: nil) { (result) -> Void in
-                switch result {
-                case .failure(let error):
-                    self.log.error("DoseStore failed to get normalized dose entries: %{public}@", String(describing: error))
-                    retryContext.update(with: .insulin)
-                    doseEntries = []
-                case .success(let doses):
-                    doseEntries = doses
-                }
-                reloadGroup.leave()
-            }
-
-            reloadGroup.enter()
-            deviceManager.doseStore.getTotalUnitsDelivered(since: Calendar.current.startOfDay(for: Date())) { (result) in
-                switch result {
-                case .failure:
-                    retryContext.update(with: .insulin)
-                    totalDelivery = nil
-                case .success(let total):
-                    totalDelivery = total.value
-                }
-
-                reloadGroup.leave()
-            }
+            doseEntries = try? await loopManager.doseStore.getNormalizedDoseEntries(start: startDate, end: nil)
+            iobValues = loopManager.iobValues.filterDateRange(startDate, nil)
+            totalDelivery = await loopManager.totalDeliveredToday()?.value
         }
 
-        updatePresetModeAvailability(automaticDosingEnabled: automaticDosingEnabled)
+        /// Update the chart data
 
-        if deviceManager.loopManager.settings.preMealTargetRange == nil {
-            preMealMode = nil
+        // Glucose
+        let glucoseDisplayRange = settingsManager.loopSettings.glucoseDisplayRange
+        self.statusCharts.glucose.glucoseColor = glucoseDisplayRange.chartColor(for:)
+        if let glucoseSamples = glucoseSamples {
+            self.statusCharts.setGlucoseValues(glucoseSamples)
+        }
+        if (automaticDosingEnabled || !FeatureFlags.simpleBolusCalculatorEnabled), let predictedGlucoseValues = predictedGlucoseValues {
+            self.statusCharts.setPredictedGlucoseValues(predictedGlucoseValues)
         } else {
-            preMealMode = deviceManager.loopManager.settings.preMealTargetEnabled()
+            self.statusCharts.setPredictedGlucoseValues([])
         }
-
-        if !FeatureFlags.sensitivityOverridesEnabled, deviceManager.loopManager.settings.legacyWorkoutTargetRange == nil {
-            workoutMode = nil
+        if !FeatureFlags.predictedGlucoseChartClampEnabled,
+            let lastPoint = self.statusCharts.glucose.predictedGlucosePoints.last?.y
+        {
+            let valueAttributedString = NSMutableAttributedString(string: String(describing: lastPoint.copy), attributes: [.font: UIFont.systemFont(ofSize: 22, weight: .semibold), .foregroundColor: ChartColorPalette.primary.glucoseTint])
+            let spacer = NSAttributedString(string: "\u{00a0}")
+            let unitAttributedString =  NSAttributedString(string: String(describing: lastPoint).replacingOccurrences(of: String(describing: lastPoint.copy), with: "").trimmingCharacters(in: .whitespacesAndNewlines), attributes: [.font: UIFont.systemFont(ofSize: 15, weight: .regular), .foregroundColor: ChartColorPalette.primary.glucoseTint])
+            
+            valueAttributedString.append(spacer)
+            valueAttributedString.append(unitAttributedString)
+            
+            self.eventualGlucoseDescription = valueAttributedString
         } else {
-            workoutMode = deviceManager.loopManager.settings.nonPreMealOverrideEnabled()
+            // if the predicted glucose values are clamped, the eventually glucose description should not be displayed, since it may not align with what is being charted.
+            self.eventualGlucoseDescription = nil
+        }
+        if currentContext.contains(.targets) {
+            self.statusCharts.targetGlucoseSchedule = settingsManager.settings.glucoseTargetRangeSchedule
+            self.statusCharts.preMealOverride = temporaryPresetsManager.preMealOverride
+            self.statusCharts.scheduleOverride = temporaryPresetsManager.scheduleOverride
+        }
+        if self.statusCharts.scheduleOverride?.hasFinished() == true {
+            self.statusCharts.scheduleOverride = nil
         }
 
-        reloadGroup.notify(queue: .main) {
-            /// Update the chart data
+        let charts = self.statusCharts
 
-            // Glucose
-            let glucoseDisplayRange = self.deviceManager.loopManager.settings.glucoseDisplayRange
-            self.statusCharts.glucose.glucoseColor = glucoseDisplayRange.chartColor(for:)
-            if let glucoseSamples = glucoseSamples {
-                self.statusCharts.setGlucoseValues(glucoseSamples)
+        // Active Insulin
+        if let iobValues = iobValues {
+            charts.setIOBValues(iobValues)
+        }
+
+        // Show the larger of the value either before or after the current date
+        if let activeInsulin = loopManager.activeInsulin, let valueString = insulinFormatter.string(from: activeInsulin.quantity, includeUnit: false) {
+            let valueAttributedString = NSMutableAttributedString(string: valueString, attributes: [.font: UIFont.systemFont(ofSize: 22, weight: .semibold), .foregroundColor: ChartColorPalette.primary.insulinTint])
+            let spacer = NSAttributedString(string: "\u{00a0}")
+            let unitAttributedString = NSMutableAttributedString(string: insulinFormatter.localizedUnitStringWithPlurality(forQuantity: activeInsulin.quantity, avoidLineBreaking: true), attributes: [.font: UIFont.systemFont(ofSize: 15, weight: .regular), .foregroundColor: ChartColorPalette.primary.insulinTint])
+            
+            valueAttributedString.append(spacer)
+            valueAttributedString.append(unitAttributedString)
+            
+            self.currentIOBDescription = valueAttributedString
+        } else {
+            self.currentIOBDescription = nil
+        }
+
+        // Insulin Delivery
+        if let doseEntries = doseEntries {
+            charts.setDoseEntries(doseEntries)
+        }
+        if let totalDelivery = totalDelivery {
+            self.totalDelivery = totalDelivery
+        }
+
+        // Active Carbohydrates
+        if let cobValues = cobValues {
+            charts.setCOBValues(cobValues)
+        }
+        if let index = charts.cob.cobPoints.closestIndex(priorTo: Date()) {
+            let valueAttributedString = NSMutableAttributedString(string: String(describing: charts.cob.cobPoints[index].y.copy), attributes: [.font: UIFont.systemFont(ofSize: 22, weight: .semibold), .foregroundColor: ChartColorPalette.primary.carbTint])
+            let spacer = NSAttributedString(string: "\u{00a0}")
+            let unitAttributedString =  NSAttributedString(string: String(describing: charts.cob.cobPoints[index].y).replacingOccurrences(of: String(describing: charts.cob.cobPoints[index].y.copy), with: "").trimmingCharacters(in: .whitespacesAndNewlines), attributes: [.font: UIFont.systemFont(ofSize: 15, weight: .regular), .foregroundColor: ChartColorPalette.primary.carbTint])
+            
+            valueAttributedString.append(spacer)
+            valueAttributedString.append(unitAttributedString)
+            
+            self.currentCOBDescription = valueAttributedString
+        } else if let carbsOnBoard = carbsOnBoard, let valueString = carbFormatter.string(from: carbsOnBoard, includeUnit: false) {
+            let valueAttributedString = NSMutableAttributedString(string: valueString, attributes: [.font: UIFont.systemFont(ofSize: 22, weight: .semibold), .foregroundColor: ChartColorPalette.primary.carbTint])
+            let spacer = NSAttributedString(string: "\u{00a0}")
+            let unitAttributedString = NSAttributedString(string: carbFormatter.localizedUnitStringWithPlurality(forQuantity: carbsOnBoard, avoidLineBreaking: true), attributes: [.font: UIFont.systemFont(ofSize: 15, weight: .regular), .foregroundColor: ChartColorPalette.primary.carbTint])
+            
+            valueAttributedString.append(spacer)
+            valueAttributedString.append(unitAttributedString)
+            
+            self.currentCOBDescription = valueAttributedString
+        } else {
+            self.currentCOBDescription = nil
+        }
+
+        if let hudView = self.hudView {
+            // CGM Status
+            if let glucose = self.loopManager.latestGlucose {
+                let unit = self.statusCharts.glucose.glucoseUnit
+                hudView.cgmStatusHUD.setGlucoseQuantity(glucose.quantity.doubleValue(for: unit),
+                                                        at: glucose.startDate,
+                                                        unit: unit,
+                                                        glucoseDisplay: self.deviceManager.glucoseDisplay(for: glucose),
+                                                        wasUserEntered: glucose.wasUserEntered,
+                                                        isDisplayOnly: glucose.isDisplayOnly,
+                                                        isGlucoseValueStale: self.deviceManager.isGlucoseValueStale,
+                                                        glucoseDisplayRange: glucoseDisplayRange)
             }
-            if (automaticDosingEnabled || !FeatureFlags.simpleBolusCalculatorEnabled), let predictedGlucoseValues = predictedGlucoseValues {
-                self.statusCharts.setPredictedGlucoseValues(predictedGlucoseValues)
-            } else {
-                self.statusCharts.setPredictedGlucoseValues([])
-            }
-            if !FeatureFlags.predictedGlucoseChartClampEnabled,
-                let lastPoint = self.statusCharts.glucose.predictedGlucosePoints.last?.y
-            {
-                self.eventualGlucoseDescription = String(describing: lastPoint)
-            } else {
-                // if the predicted glucose values are clamped, the eventually glucose description should not be displayed, since it may not align with what is being charted.
-                self.eventualGlucoseDescription = nil
-            }
-            if currentContext.contains(.targets) {
-                self.statusCharts.targetGlucoseSchedule = self.deviceManager.loopManager.settings.glucoseTargetRangeSchedule
-                self.statusCharts.preMealOverride = self.deviceManager.loopManager.settings.preMealOverride
-                self.statusCharts.scheduleOverride = self.deviceManager.loopManager.settings.scheduleOverride
-            }
-            if self.statusCharts.scheduleOverride?.hasFinished() == true {
-                self.statusCharts.scheduleOverride = nil
-            }
+            hudView.cgmStatusHUD.presentStatusHighlight(self.deviceManager.cgmStatusHighlight)
+            hudView.cgmStatusHUD.presentStatusBadge(self.deviceManager.cgmStatusBadge)
+            hudView.cgmStatusHUD.lifecycleProgress = self.deviceManager.cgmLifecycleProgress
 
-            let charts = self.statusCharts
+            // Pump Status
+            hudView.pumpStatusHUD.presentStatusHighlight(self.deviceManager.pumpStatusHighlight)
+            hudView.pumpStatusHUD.presentStatusBadge(self.deviceManager.pumpStatusBadge)
+            hudView.pumpStatusHUD.lifecycleProgress = self.deviceManager.pumpLifecycleProgress
+        }
 
-            // Active Insulin
-            if let iobValues = iobValues {
-                charts.setIOBValues(iobValues)
-            }
+        // Show/hide the table view rows
+        let statusRowMode = self.determineStatusRowMode()
 
-            // Show the larger of the value either before or after the current date
-            if let maxValue = charts.iob.iobPoints.allElementsAdjacent(to: Date()).max(by: {
-                return $0.y.scalar < $1.y.scalar
-            }) {
-                self.currentIOBDescription = String(describing: maxValue.y)
-            } else {
-                self.currentIOBDescription = nil
-            }
+        updateBannerAndHUDandStatusRows(statusRowMode: statusRowMode, newSize: currentContext.newSize, animated: animated)
+        tableView.contentInset = UIEdgeInsets(top: shouldShowBannerWarning ? 0 : cornerClearanceTopInset, left: 0, bottom: ActionTabBarMetrics.tableContentInset, right: 0)
+        
+        redrawCharts()
 
-            // Insulin Delivery
-            if let doseEntries = doseEntries {
-                charts.setDoseEntries(doseEntries)
-            }
-            if let totalDelivery = totalDelivery {
-                self.totalDelivery = totalDelivery
-            }
+        insulinEffectAssessment = loopManager.insulinEffectAssessment
 
-            // Active Carbohydrates
-            if let cobValues = cobValues {
-                charts.setCOBValues(cobValues)
-            }
-            if let index = charts.cob.cobPoints.closestIndex(priorTo: Date()) {
-                self.currentCOBDescription = String(describing: charts.cob.cobPoints[index].y)
-            } else if let carbsOnBoard = carbsOnBoard {
-                self.currentCOBDescription = self.carbFormatter.string(from: carbsOnBoard)
-            } else {
-                self.currentCOBDescription = nil
-            }
+        reloading = false
+        let reloadNow = !self.refreshContext.isEmpty
 
-            self.tableView.beginUpdates()
-            if let hudView = self.hudView {
-                // CGM Status
-                if let glucose = self.deviceManager.glucoseStore.latestGlucose {
-                    let unit = self.statusCharts.glucose.glucoseUnit
-                    hudView.cgmStatusHUD.setGlucoseQuantity(glucose.quantity.doubleValue(for: unit),
-                                                            at: glucose.startDate,
-                                                            unit: unit,
-                                                            staleGlucoseAge: LoopCoreConstants.inputDataRecencyInterval,
-                                                            glucoseDisplay: self.deviceManager.glucoseDisplay(for: glucose),
-                                                            wasUserEntered: glucose.wasUserEntered,
-                                                            isDisplayOnly: glucose.isDisplayOnly,
-                                                            glucoseDisplayRange: glucoseDisplayRange)
-                }
-                hudView.cgmStatusHUD.presentStatusHighlight(self.deviceManager.cgmStatusHighlight)
-                hudView.cgmStatusHUD.presentStatusBadge(self.deviceManager.cgmStatusBadge)
-                hudView.cgmStatusHUD.lifecycleProgress = self.deviceManager.cgmLifecycleProgress
-
-                // Pump Status
-                hudView.pumpStatusHUD.presentStatusHighlight(self.deviceManager.pumpStatusHighlight)
-                hudView.pumpStatusHUD.presentStatusBadge(self.deviceManager.pumpStatusBadge)
-                hudView.pumpStatusHUD.lifecycleProgress = self.deviceManager.pumpLifecycleProgress
-                hudView.pumpStatusHUD.insulinConcentrationText = TherapyProfile.activeProfile().flatMap { $0.isConcentrated ? $0.concentration.label : nil }
-            }
-
-            // Show/hide the table view rows
-            let statusRowMode = self.determineStatusRowMode()
-
-            self.updateBannerAndHUDandStatusRows(statusRowMode: statusRowMode, newSize: currentContext.newSize, animated: animated)
-
-            self.redrawCharts()
-
-            self.insulinEffectAssessment = self.deviceManager.loopManager.insulinEffectAssessment
-
-            self.tableView.endUpdates()
-
-            self.reloading = false
-            let reloadNow = !self.refreshContext.isEmpty
-            self.refreshContext.formUnion(retryContext)
-
-            // Trigger a reload if new context exists.
-            if reloadNow {
-                self.log.debug("[reloadData] due to context change during previous reload")
-                self.reloadData()
-            }
+        // Trigger a reload if new context exists.
+        if reloadNow {
+            log.debug("[reloadData] due to context change during previous reload")
+            await reloadData()
         }
     }
 
     private enum Section: Int, CaseIterable {
+        case presets
         case alertWarning
         case hud
         case status
@@ -919,7 +925,7 @@ final class StatusTableViewController: LoopChartsTableViewController {
 
     private func updateActiveInsulinAndCarbsCell() {
         let indexPath = IndexPath(row: ChartRow.activeInsulinAndCarbs.rawValue, section: Section.charts.rawValue)
-        (tableView.cellForRow(at: indexPath) as? ActiveInsulinAndCarbsCell)?.configure(insulin: currentIOBDescription, carbs: currentCOBDescription)
+        (tableView.cellForRow(at: indexPath) as? ActiveInsulinAndCarbsCell)?.configure(insulin: currentIOBDescription?.string, carbs: currentCOBDescription?.string)
     }
 
     /// Active insulin on the left half and active carbohydrates on the right, each opening its own detail screen.
@@ -1046,13 +1052,14 @@ final class StatusTableViewController: LoopChartsTableViewController {
         }
     }
 
+
     // MARK: Glucose
 
-    private var eventualGlucoseDescription: String?
+    private var eventualGlucoseDescription: NSAttributedString?
 
     // MARK: IOB
 
-    private var currentIOBDescription: String?
+    private var currentIOBDescription: NSAttributedString?
 
     // MARK: Dose
 
@@ -1060,20 +1067,38 @@ final class StatusTableViewController: LoopChartsTableViewController {
 
     // MARK: COB
 
-    private var currentCOBDescription: String?
+    private var currentCOBDescription: NSAttributedString?
 
     // MARK: - Loop Status Section Data
+    
+    private enum PresetsRow: Int, CaseIterable {
+        case presets = 0
+    }
 
+    private enum PresetsRowMode {
+        case hidden
+        case scheduleOverrideEnabled(TemporaryScheduleOverride)
+        
+        var hasRow: Bool {
+            switch self {
+            case .hidden:
+                return false
+            default:
+                return true
+            }
+        }
+    }
+    
     private enum StatusRow: Int, CaseIterable {
         case status = 0
     }
 
     private enum StatusRowMode {
         case hidden
-        case scheduleOverrideEnabled(TemporaryScheduleOverride)
         case enactingBolus
         case bolusing(dose: DoseEntry)
         case cancelingBolus
+        case canceledBolus(dose: DoseEntry)
         case pumpSuspended(resuming: Bool)
         case onboardingSuspended
         case recommendManualGlucoseEntry
@@ -1088,33 +1113,41 @@ final class StatusTableViewController: LoopChartsTableViewController {
         }
     }
 
+    private var presetsRowMode = PresetsRowMode.hidden
     private var statusRowMode = StatusRowMode.hidden
 
+    private var canceledDose: DoseEntry? = nil
+
+    private static let canceledBolusDisplayDuration: TimeInterval = 10
+
+    private static let canceledAutomaticBolusDisplayDuration: TimeInterval = 30
+    
+    private func determinePresetsRowMode() -> PresetsRowMode {
+        if let preset = temporaryPresetsManager.scheduleOverride ?? temporaryPresetsManager.preMealOverride, !preset.hasFinished() {
+            return .scheduleOverrideEnabled(preset)
+        } else {
+            return .hidden
+        }
+    }
+    
     private func determineStatusRowMode() -> StatusRowMode {
         let statusRowMode: StatusRowMode
 
-        if case .initiating = bolusState {
-            statusRowMode = .enactingBolus
-        } else if case .canceling = bolusState {
+        if case .canceling = bolusState {
             statusRowMode = .cancelingBolus
+        } else if let canceledDose {
+            statusRowMode = .canceledBolus(dose: canceledDose)
         } else if case .suspended = basalDeliveryState {
             statusRowMode = .pumpSuspended(resuming: false)
         } else if case .resuming = basalDeliveryState {
             statusRowMode = .pumpSuspended(resuming: true)
-        } else if case .inProgress(let dose) = bolusState, dose.endDate.timeIntervalSinceNow > 0 {
+        } else if case .inProgress(let dose) = bolusState, bolusProgressReporter?.progress.isComplete == false {
+            // the isComplete check should be tested on DIY
             statusRowMode = .bolusing(dose: dose)
         } else if !onboardingManager.isComplete, deviceManager.pumpManager?.isOnboarded == true {
             statusRowMode = .onboardingSuspended
         } else if onboardingManager.isComplete, deviceManager.isGlucoseValueStale {
             statusRowMode = .recommendManualGlucoseEntry
-        } else if let scheduleOverride = deviceManager.loopManager.settings.scheduleOverride,
-            !scheduleOverride.hasFinished()
-        {
-            statusRowMode = .scheduleOverrideEnabled(scheduleOverride)
-        } else if let premealOverride = deviceManager.loopManager.settings.preMealOverride,
-            !premealOverride.hasFinished()
-        {
-            statusRowMode = .scheduleOverrideEnabled(premealOverride)
         } else {
             statusRowMode = .hidden
         }
@@ -1125,11 +1158,15 @@ final class StatusTableViewController: LoopChartsTableViewController {
     private var shouldShowBannerWarning: Bool {
         alertPermissionsChecker.showWarning || alertMuter.configuration.shouldMute
     }
+    
+    override func viewDidLayoutSubviews() {
+        updateStatusBar()
+    }
 
     private func updateBannerRow(animated: Bool) {
         let warningWasVisible = tableView.numberOfRows(inSection: Section.alertWarning.rawValue) != 0
         if !shouldShowBannerWarning && warningWasVisible {
-            tableView.deleteRows(at: [IndexPath(row: 0, section: Section.alertWarning.rawValue)], with: animated ? .top : .none)
+            tableView.deleteRows(at: [IndexPath(row: 0, section: Section.alertWarning.rawValue)], with: animated ? .fade : .none)
         } else if shouldShowBannerWarning && !warningWasVisible {
             tableView.insertRows(at: [IndexPath(row: 0, section: Section.alertWarning.rawValue)], with: animated ? .top : .none)
         } else {
@@ -1137,33 +1174,51 @@ final class StatusTableViewController: LoopChartsTableViewController {
         }
         updateTopContentInset()
     }
+    
+    private func updateStatusBar() {
+        statusBarBackgroundView?.backgroundColor = landscapeMode ? .systemBackground : (shouldShowPresets ? .presets : .secondarySystemBackground)
+        statusBarBackgroundView?.frame.size.height = abs(tableView.contentOffset.y) + (shouldShowPresets ? tableView(tableView, cellForRowAt: IndexPath(row: 0, section: 0)).contentView.frame.height + 8 : 0)
+    }
 
     private func updateBannerAndHUDandStatusRows(statusRowMode: StatusRowMode, newSize: CGSize?, animated: Bool) {
+        let presetsWasVisible = self.shouldShowPresets
         let hudWasVisible = self.shouldShowHUD
         let statusWasVisible = self.shouldShowStatus
 
         let oldStatusRowMode = self.statusRowMode
 
+        self.presetsRowMode = determinePresetsRowMode()
         self.statusRowMode = statusRowMode
 
         if newSize != nil {
             landscapeMode = traitCollection.verticalSizeClass == .compact
         }
 
+        let presetsIsVisible = self.shouldShowPresets
         let hudIsVisible = self.shouldShowHUD
         let statusIsVisible = self.shouldShowStatus
-
+        
         hudView?.cgmStatusHUD?.isVisible = hudIsVisible
+        hudView?.cgmStatusHUD.isGlucoseValueStale = deviceManager.isGlucoseValueStale
 
         tableView.beginUpdates()
         
         updateBannerRow(animated: animated)
-
+        
+        switch (presetsWasVisible, presetsIsVisible) {
+        case (false, true):
+            tableView.insertRows(at: [IndexPath(row: 0, section: Section.presets.rawValue)], with: animated ? .top : .none)
+        case (true, false):
+            tableView.deleteRows(at: [IndexPath(row: 0, section: Section.presets.rawValue)], with: animated ? .fade : .none)
+        default:
+            tableView.reloadRows(at: [IndexPath(row: 0, section: Section.presets.rawValue)], with: animated ? .automatic : .none)
+        }
+        
         switch (hudWasVisible, hudIsVisible) {
         case (false, true):
             tableView.insertRows(at: [IndexPath(row: 0, section: Section.hud.rawValue)], with: animated ? .top : .none)
         case (true, false):
-            tableView.deleteRows(at: [IndexPath(row: 0, section: Section.hud.rawValue)], with: animated ? .top : .none)
+            tableView.deleteRows(at: [IndexPath(row: 0, section: Section.hud.rawValue)], with: animated ? .fade : .none)
         default:
             break
         }
@@ -1173,16 +1228,30 @@ final class StatusTableViewController: LoopChartsTableViewController {
         switch (statusWasVisible, statusIsVisible) {
         case (true, true):
             switch (oldStatusRowMode, self.statusRowMode) {
+            case (.pumpSuspended(resuming: let wasResuming), .pumpSuspended(resuming: let isResuming)):
+                if isResuming != wasResuming {
+                    tableView.reloadRows(at: [statusIndexPath], with: animated ? .fade : .none)
+                }
             case (.enactingBolus, .enactingBolus):
                 break
             case (.bolusing(let oldDose), .bolusing(let newDose)):
                 if oldDose.syncIdentifier != newDose.syncIdentifier {
                     tableView.reloadRows(at: [statusIndexPath], with: animated ? .fade : .none)
                 }
-            case (.pumpSuspended(resuming: let wasResuming), .pumpSuspended(resuming: let isResuming)):
-                if isResuming != wasResuming {
+            case (.cancelingBolus, .bolusing):
+                // this occurs when a cancel command fails
+                tableView.reloadRows(at: [statusIndexPath], with: animated ? .fade : .none)
+            case (.canceledBolus(let oldDose), .canceledBolus(let newDose)):
+                if oldDose != newDose {
                     tableView.reloadRows(at: [statusIndexPath], with: animated ? .fade : .none)
                 }
+            // these updates cause flickering and/or confusion.
+            case (.cancelingBolus, .cancelingBolus):
+                break
+            case (.canceledBolus(_), .cancelingBolus):
+                break
+            case (.canceledBolus(_), .bolusing(_)):
+                break
             default:
                 tableView.reloadRows(at: [statusIndexPath], with: animated ? .fade : .none)
             }
@@ -1205,49 +1274,15 @@ final class StatusTableViewController: LoopChartsTableViewController {
 
             if let indexPath = tableView.indexPath(for: cell) {
                 self.tableView(tableView, updateSubtitleFor: cell, at: indexPath)
+                if Section(rawValue: indexPath.section)! == .charts {
+                    clearChartFooter(cell)
+                }
             }
         }
         updateActiveInsulinAndCarbsCell()
 
         tableView.endUpdates()
     }
-
-    // MARK: - Toolbar data
-
-    private var preMealMode: Bool? = nil {
-        didSet {
-            guard oldValue != preMealMode else {
-                return
-            }
-            updatePresetModeAvailability(automaticDosingEnabled: automaticDosingStatus.automaticDosingEnabled)
-        }
-    }
-    private lazy var preMealModeAllowed: Bool = {
-        onboardingManager.isComplete &&
-                (automaticDosingStatus.automaticDosingEnabled || !FeatureFlags.simpleBolusCalculatorEnabled)
-                && deviceManager.loopManager.settings.preMealTargetRange != nil
-    }()
-
-    private func updatePresetModeAvailability(automaticDosingEnabled: Bool) {
-        preMealModeAllowed = onboardingManager.isComplete &&
-                (automaticDosingEnabled || !FeatureFlags.simpleBolusCalculatorEnabled)
-                && deviceManager.loopManager.settings.preMealTargetRange != nil
-        workoutModeAllowed = onboardingManager.isComplete && workoutMode != nil
-        updateToolbarItems()
-    }
-
-    private var workoutMode: Bool? = nil {
-        didSet {
-            guard oldValue != workoutMode else {
-                return
-            }
-            workoutModeAllowed = workoutMode != nil && onboardingManager.isComplete
-            updateToolbarItems()
-        }
-    }
-    private lazy var workoutModeAllowed: Bool = {
-        workoutMode != nil && onboardingManager.isComplete
-    }()
 
     // MARK: - Table view data source
 
@@ -1257,6 +1292,8 @@ final class StatusTableViewController: LoopChartsTableViewController {
 
     override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
         switch Section(rawValue: section)! {
+        case .presets:
+            return shouldShowPresets ? PresetsRow.allCases.count : 0
         case .alertWarning:
             return shouldShowBannerWarning ? 1 : 0
         case .hud:
@@ -1267,115 +1304,87 @@ final class StatusTableViewController: LoopChartsTableViewController {
             return shouldShowStatus ? StatusRow.allCases.count : 0
         }
     }
-
-    private class AlertPermissionsDisabledWarningCell: UITableViewCell {
-        var fullBleedTopInset: CGFloat?
-
-        override func updateConfiguration(using state: UICellConfigurationState) {
-            super.updateConfiguration(using: state)
-
-            let adjustViewForNarrowDisplay = bounds.width < 350
-
-            var contentConfig = defaultContentConfiguration().updated(for: state)
-            let titleImageAttachment = NSTextAttachment()
-            titleImageAttachment.image = UIImage(systemName: "exclamationmark.triangle.fill")?.withTintColor(.white)
-            let title = NSMutableAttributedString(string: NSLocalizedString(" Safety Notifications are OFF", comment: "Warning text for when Notifications or Critical Alerts Permissions is disabled"))
-            let titleWithImage = NSMutableAttributedString(attachment: titleImageAttachment)
-            titleWithImage.append(title)
-            contentConfig.attributedText = titleWithImage
-            contentConfig.textProperties.color = .white
-            contentConfig.textProperties.font = .systemFont(ofSize: adjustViewForNarrowDisplay ? 16 : 18, weight: .bold)
-            contentConfig.textProperties.adjustsFontSizeToFitWidth = true
-            contentConfig.secondaryText = NSLocalizedString("Fix now by turning Notifications, Critical Alerts and Time Sensitive Notifications ON.", comment: "Secondary text for alerts disabled warning, which appears on the main status screen.")
-            contentConfig.secondaryTextProperties.color = .white
-            contentConfig.secondaryTextProperties.font = .systemFont(ofSize: adjustViewForNarrowDisplay ? 13 : 15)
-            contentConfiguration = contentConfig
-
-            var backgroundConfig = backgroundConfiguration?.updated(for: state)
-            backgroundConfig?.backgroundColor = .critical
-            backgroundConfiguration = backgroundConfig
-            backgroundConfiguration?.backgroundInsets = NSDirectionalEdgeInsets(top: 0, leading: 10, bottom: 5, trailing: 10)
-            backgroundConfiguration?.cornerRadius = 10
-            if fullBleedTopInset != nil {
-                applyFullBleedBackground()
-            }
-
-            let disclosureIndicator = UIImage(systemName: "chevron.right")?.withTintColor(.white)
-            let imageView = UIImageView(image: disclosureIndicator)
-            imageView.tintColor = .white
-            accessoryView = imageView
-
-            contentView.directionalLayoutMargins = NSDirectionalEdgeInsets(top: (fullBleedTopInset ?? 0) + 6, leading: 0, bottom: 13, trailing: 0)
-        }
-    }
-
-    private class MuteAlertsWarningCell: UITableViewCell {
-        var formattedAlertMuteEndTime: String = NSLocalizedString("Unknown", comment: "label for when the alert mute end time is unknown")
-        var fullBleedTopInset: CGFloat?
-
-        fileprivate class GradientView: UIView {
-            override static var layerClass: AnyClass { CAGradientLayer.self }
-        }
-        
-        override func updateConfiguration(using state: UICellConfigurationState) {
-            super.updateConfiguration(using: state)
-
-            let adjustViewForNarrowDisplay = bounds.width < 350
-
-            var contentConfig = defaultContentConfiguration().updated(for: state)
-            let title = NSMutableAttributedString(string: NSLocalizedString("All Alerts Muted", comment: "Warning text for when alerts are muted"))
-            let image = UIImage(systemName: "speaker.slash.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 25, weight: .thin, scale: .large))
-            contentConfig.image = image
-            contentConfig.imageProperties.tintColor = .white
-            contentConfig.attributedText = title
-            contentConfig.textProperties.color = .white
-            contentConfig.textProperties.font = .systemFont(ofSize: adjustViewForNarrowDisplay ? 16 : 18, weight: .semibold)
-            contentConfig.textProperties.adjustsFontSizeToFitWidth = true
-            contentConfig.secondaryText = String(format: NSLocalizedString("Until %1$@", comment: "indication of when alerts will be unmuted (1: time when alerts unmute)"), formattedAlertMuteEndTime)
-            contentConfig.secondaryTextProperties.color = .white
-            contentConfig.secondaryTextProperties.font = .systemFont(ofSize: adjustViewForNarrowDisplay ? 13 : 15)
-            contentConfiguration = contentConfig
-
-            let backgroundGradient = GradientView()
-            (backgroundGradient.layer as? CAGradientLayer)?.colors = [UIColor.warning.cgColor, UIColor.warning.withAlphaComponent(0.9).cgColor]
-            
-            var backgroundConfig = backgroundConfiguration?.updated(for: state)
-            backgroundConfig?.customView = backgroundGradient
-            backgroundConfiguration = backgroundConfig
-            backgroundConfiguration?.backgroundInsets = NSDirectionalEdgeInsets(top: 0, leading: 5, bottom: 5, trailing: 5)
-            backgroundConfiguration?.cornerRadius = 10
-            if fullBleedTopInset != nil {
-                applyFullBleedBackground()
-            }
-
-            let unmuteIndicator = UIImage(systemName: "stop.circle")?.withTintColor(.white)
-            let imageView = UIImageView(image: unmuteIndicator)
-            imageView.tintColor = .white
-            imageView.frame.size = CGSize(width: 30, height: 30)
-            accessoryView = imageView
-
-            contentView.directionalLayoutMargins = NSDirectionalEdgeInsets(top: (fullBleedTopInset ?? 0) + 6, leading: 0, bottom: 13, trailing: 0)
-        }
+    
+    private class GradientView: UIView {
+        override static var layerClass: AnyClass { CAGradientLayer.self }
     }
     
     override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         switch Section(rawValue: indexPath.section)! {
-        case .alertWarning:
-            let fullBleedTopInset: CGFloat? = cornerClearanceTopInset > 0 ? cornerClearanceTopInset : nil
-            if alertPermissionsChecker.showWarning {
-                let cell = tableView.dequeueReusableCell(withIdentifier: AlertPermissionsDisabledWarningCell.className, for: indexPath) as! AlertPermissionsDisabledWarningCell
-                cell.fullBleedTopInset = fullBleedTopInset
-                return cell
-            } else {
-                let cell = tableView.dequeueReusableCell(withIdentifier: MuteAlertsWarningCell.className, for: indexPath) as! MuteAlertsWarningCell
-                cell.formattedAlertMuteEndTime = alertMuter.formattedEndTime
-                cell.fullBleedTopInset = fullBleedTopInset
+        case .presets:
+            let cell = UITableViewCell()
+            
+            switch presetsRowMode {
+            case .hidden:
+                break
+            case .scheduleOverrideEnabled(let override):
+                cell.contentConfiguration = UIHostingConfiguration  {
+                    ActivePresetBanner(override: override)
+                }
+                .margins(.all, 0)
+                
+                cell.backgroundColor = .presets
                 cell.selectionStyle = .none
-                return cell
             }
+            
+            return cell
+        case .alertWarning:
+            let cell = UITableViewCell()
+            let alert = AlertPermissionsChecker.UnsafeNotificationPermissionAlert(permissions: alertPermissionsChecker.notificationCenterSettings)
+            let fullBleedTopInset: CGFloat? = cornerClearanceTopInset > 0 ? cornerClearanceTopInset : nil
+
+            cell.contentConfiguration = UIHostingConfiguration  {
+                if alertPermissionsChecker.showWarning {
+                    if let alert {
+                        HStack {
+                            VStack(alignment: .leading) {
+                                Text(Image(systemName: "exclamationmark.triangle.fill")) + Text(" ") + Text(alert.bannerTitle)
+                                    .font(.headline.bold())
+                                
+                                Text(alert.bannerBody)
+                                    .font(.subheadline)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                            
+                            Spacer()
+                            
+                            Text(Image(systemName: "chevron.right"))
+                                .font(.headline)
+                        }
+                        .foregroundStyle(Color.white)
+                        .modifier(WarningBannerStyle(fullBleedTopInset: fullBleedTopInset))
+                    }
+                } else {
+                    HStack {
+                        Text(Image(systemName: "speaker.slash.fill")).font(.title) + Text(" ")
+                        
+                        VStack(alignment: .leading) {
+                            Text(NSLocalizedString("All App Sounds Muted", comment: "Warning text for when alerts are muted"))
+                                .font(.headline.bold())
+                            
+                            Text(String(format: NSLocalizedString("Until %1$@", comment: "indication of when alerts will be unmuted (1: time when alerts unmute)"), alertMuter.formattedEndTime))
+                                .font(.subheadline)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        
+                        Spacer()
+                        
+                        Text(Image(systemName: "stop.circle"))
+                            .font(.title)
+                    }
+                    .foregroundStyle(Color.white)
+                    .modifier(WarningBannerStyle(fullBleedTopInset: fullBleedTopInset))
+                }
+            }
+            .margins(.all, 0)
+
+            cell.backgroundColor = fullBleedTopInset == nil ? .secondarySystemBackground : .critical
+
+            return cell
         case .hud:
             let cell = tableView.dequeueReusableCell(withIdentifier: HUDViewTableViewCell.className, for: indexPath) as! HUDViewTableViewCell
             hudView = cell.hudView
+            cell.hudView.loopCompletionHUD.loopStatusColors = .loopStatus
 
             return cell
         case .charts:
@@ -1396,9 +1405,9 @@ final class StatusTableViewController: LoopChartsTableViewController {
 
             if ChartRow(rawValue: indexPath.row) == .activeInsulinAndCarbs {
                 let cell = tableView.dequeueReusableCell(withIdentifier: ActiveInsulinAndCarbsCell.className, for: indexPath) as! ActiveInsulinAndCarbsCell
-                cell.configure(insulin: currentIOBDescription, carbs: currentCOBDescription)
+                cell.configure(insulin: currentIOBDescription?.string, carbs: currentCOBDescription?.string)
                 cell.didSelectInsulin = { [weak self] in
-                    self?.performSegue(withIdentifier: InsulinDeliveryTableViewController.className, sender: indexPath)
+                    self?.showInsulinDelivery(sender: indexPath)
                 }
                 cell.didSelectCarbs = { [weak self] in
                     self?.performSegue(withIdentifier: CarbAbsorptionViewController.className, sender: indexPath)
@@ -1414,12 +1423,16 @@ final class StatusTableViewController: LoopChartsTableViewController {
                     return self?.scrollableChart(.glucose, frame: frame)
                 })
                 cell.setTitleLabelText(label: NSLocalizedString("Glucose", comment: "The title of the glucose and prediction graph"))
-                cell.doesNavigate = automaticDosingStatus.automaticDosingEnabled || !FeatureFlags.simpleBolusCalculatorEnabled
+                cell.setTitleTextColor(color: ChartColorPalette.primary.glucoseTint)
+                cell.doesNavigate = settingsManager.dosingEnabled || !FeatureFlags.simpleBolusCalculatorEnabled
+                clearChartFooter(cell)
             case .dose:
                 cell.setChartGenerator(generator: { [weak self] (frame) in
                     return self?.scrollableChart(.dose, frame: frame)
                 })
                 cell.setTitleLabelText(label: NSLocalizedString("Insulin Delivery", comment: "The title of the insulin delivery graph"))
+                cell.setTitleTextColor(color: ChartColorPalette.primary.insulinTint)
+                clearChartFooter(cell)
             case .timeWindow, .activeInsulinAndCarbs, .insulinEffect:
                 break
             }
@@ -1433,13 +1446,16 @@ final class StatusTableViewController: LoopChartsTableViewController {
 
             return cell
         case .status:
-
             func getTitleSubtitleCell() -> TitleSubtitleTableViewCell {
                 let cell = tableView.dequeueReusableCell(withIdentifier: TitleSubtitleTableViewCell.className, for: indexPath) as! TitleSubtitleTableViewCell
                 cell.selectionStyle = .none
                 cell.backgroundColor = .secondarySystemBackground
                 cell.titleLabel.text = nil
+                cell.titleLabel.textColor = .label
+                cell.titleLabel.font = .systemFont(ofSize: 15, weight: .bold)
                 cell.subtitleLabel.text = nil
+                cell.subtitleLabel.textColor = .secondaryLabel
+                cell.subtitleLabel.font = .systemFont(ofSize: 15, weight: .bold)
                 cell.accessoryView = nil
                 return cell
             }
@@ -1450,79 +1466,43 @@ final class StatusTableViewController: LoopChartsTableViewController {
                 case .hidden:
                     let cell = getTitleSubtitleCell()
                     return cell
-                case .scheduleOverrideEnabled(let override):
-                    let cell = getTitleSubtitleCell()
-                    switch override.context {
-                    case .preMeal:
-                        let symbolAttachment = NSTextAttachment()
-                        symbolAttachment.image = UIImage(named: "Pre-Meal-symbol")?.withTintColor(.carbTintColor)
-
-                        let attributedString = NSMutableAttributedString(attachment: symbolAttachment)
-                        attributedString.append(NSAttributedString(string: NSLocalizedString(" Pre-meal Preset", comment: "Status row title for premeal override enabled (leading space is to separate from symbol)")))
-                        cell.titleLabel.attributedText = attributedString
-                    case .legacyWorkout:
-                        let symbolAttachment = NSTextAttachment()
-                        symbolAttachment.image = UIImage(named: "workout-symbol")?.withTintColor(.glucoseTintColor)
-
-                        let attributedString = NSMutableAttributedString(attachment: symbolAttachment)
-                        attributedString.append(NSAttributedString(string: NSLocalizedString(" Workout Preset", comment: "Status row title for workout override enabled (leading space is to separate from symbol)")))
-                        cell.titleLabel.attributedText = attributedString
-                    case .preset(let preset):
-                        cell.titleLabel.text = String(format: NSLocalizedString("%@ %@", comment: "The format for an active custom preset. (1: preset symbol)(2: preset name)"), preset.symbol, preset.name)
-                    case .custom:
-                        cell.titleLabel.text = NSLocalizedString("Custom Preset", comment: "The title of the cell indicating a generic custom preset is enabled")
-                    }
-
-                    if override.isActive() {
-                        switch override.duration {
-                        case .finite:
-                            let endTimeText = DateFormatter.localizedString(from: override.activeInterval.end, dateStyle: .none, timeStyle: .short)
-                            cell.subtitleLabel.text = String(format: NSLocalizedString("until %@", comment: "The format for the description of a custom preset end date"), endTimeText)
-                        case .indefinite:
-                            cell.subtitleLabel.text = nil
-                        }
-                    } else {
-                        let startTimeText = DateFormatter.localizedString(from: override.startDate, dateStyle: .none, timeStyle: .short)
-                        cell.subtitleLabel.text = String(format: NSLocalizedString("starting at %@", comment: "The format for the description of a custom preset start date"), startTimeText)
-                    }
-
-                    return cell
                 case .enactingBolus:
-                    let cell = getTitleSubtitleCell()
-                    cell.titleLabel.text = NSLocalizedString("Starting Bolus", comment: "The title of the cell indicating a bolus is being sent")
-
-                    let indicatorView = UIActivityIndicatorView(style: .default)
-                    indicatorView.startAnimating()
-                    cell.accessoryView = indicatorView
-                    return cell
+                    let progressCell = tableView.dequeueReusableCell(withIdentifier: BolusProgressTableViewCell.className, for: indexPath) as! BolusProgressTableViewCell
+                    progressCell.selectionStyle = .none
+                    progressCell.configuration = .starting
+                    return progressCell
                 case .bolusing(let dose):
                     let progressCell = tableView.dequeueReusableCell(withIdentifier: BolusProgressTableViewCell.className, for: indexPath) as! BolusProgressTableViewCell
                     progressCell.selectionStyle = .none
-                    progressCell.totalUnits = dose.programmedUnits
+                    progressCell.configuration = .bolusing(delivered: bolusProgressReporter?.progress.deliveredUnits, ofTotalVolume: dose.programmedUnits)
                     progressCell.tintColor = .insulinTintColor
-                    progressCell.deliveredUnits = bolusProgressReporter?.progress.deliveredUnits
-                    progressCell.backgroundColor = .secondarySystemBackground
                     return progressCell
                 case .cancelingBolus:
-                    let cell = getTitleSubtitleCell()
-                    cell.titleLabel.text = NSLocalizedString("Canceling Bolus", comment: "The title of the cell indicating a bolus is being canceled")
-
-                    let indicatorView = UIActivityIndicatorView(style: .default)
-                    indicatorView.startAnimating()
-                    cell.accessoryView = indicatorView
-                    return cell
-                case .pumpSuspended(let resuming):
-                    let cell = getTitleSubtitleCell()
-                    cell.titleLabel.text = NSLocalizedString("Insulin Suspended", comment: "The title of the cell indicating the pump is suspended")
-
-                    if resuming {
-                        let indicatorView = UIActivityIndicatorView(style: .default)
-                        indicatorView.startAnimating()
-                        cell.accessoryView = indicatorView
-                    } else {
-                        cell.subtitleLabel.text = NSLocalizedString("Tap to Resume", comment: "The subtitle of the cell displaying an action to resume insulin delivery")
+                    let progressCell = tableView.dequeueReusableCell(withIdentifier: BolusProgressTableViewCell.className, for: indexPath) as! BolusProgressTableViewCell
+                    progressCell.selectionStyle = .none
+                    progressCell.configuration = .canceling
+                    progressCell.activityIndicator.startAnimating()
+                    return progressCell
+                case .canceledBolus(let dose):
+                    let progressCell = tableView.dequeueReusableCell(withIdentifier: BolusProgressTableViewCell.className, for: indexPath) as! BolusProgressTableViewCell
+                    progressCell.selectionStyle = .none
+                    progressCell.configuration = .canceled(delivered: dose.deliveredUnits ?? 0, ofTotalVolume: dose.programmedUnits, automatic: dose.automatic == true)
+                    progressCell.onInfoTapped = { [weak self] in
+                        self?.presentCanceledAutomaticBolusInfo()
                     }
+                    return progressCell
+                case .pumpSuspended(let resuming):
+                    let cell = tableView.dequeueReusableCell(withIdentifier: InsulinSuspendedTableViewCell.className, for: indexPath) as! InsulinSuspendedTableViewCell
                     cell.selectionStyle = .default
+                    if resuming {
+                        cell.activityIndicator.startAnimating()
+                        cell.activityIndicator.isHidden = false
+                    } else {
+                        cell.tapToResumeLabel.text = NSLocalizedString("Tap to Resume", comment: "The subtitle of the cell displaying an action to resume insulin delivery")
+                        cell.tapToResumeLabel.accessibilityIdentifier = "text_InsulinTapToResume"
+                        cell.activityIndicator.stopAnimating()
+                        cell.activityIndicator.isHidden = true
+                    }
                     return cell
                 case .onboardingSuspended:
                     let cell = tableView.dequeueReusableCell(withIdentifier: IconTitleSubtitleTableViewCell.className, for: indexPath) as! IconTitleSubtitleTableViewCell
@@ -1533,21 +1513,68 @@ final class StatusTableViewController: LoopChartsTableViewController {
                     cell.iconImageView.contentMode = .scaleAspectFit
                     cell.iconImageView.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: 28)
                     cell.titleLabel.text = NSLocalizedString("Setup Incomplete", comment: "The title of the cell indicating that onboarding is suspended")
+                    cell.titleLabel.textColor = .label
+                    cell.titleLabel.font = .systemFont(ofSize: 15, weight: .bold)
                     cell.subtitleLabel.text = NSLocalizedString("Tap to Resume", comment: "The subtitle of the cell displaying an action to resume onboarding")
+                    cell.subtitleLabel.textColor = .secondaryLabel
+                    cell.subtitleLabel.font = .systemFont(ofSize: 15, weight: .bold)
                     cell.accessoryView = nil
                     return cell
                 case .recommendManualGlucoseEntry:
-                    let cell = getTitleSubtitleCell()
-                    cell.titleLabel.text = NSLocalizedString("No Recent Glucose", comment: "The title of the cell indicating that there is no recent glucose")
-                    cell.subtitleLabel.text = NSLocalizedString("Tap to Add", comment: "The subtitle of the cell displaying an action to add a manually measurement glucose value")
+                    let cell = tableView.dequeueReusableCell(withIdentifier: RecentGlucoseTableViewCell.className, for: indexPath) as! RecentGlucoseTableViewCell
                     cell.selectionStyle = .default
-                    let imageView = UIImageView(image: UIImage(named: "drop.circle"))
-                    imageView.tintColor = .glucoseTintColor
-                    cell.accessoryView = imageView
                     return cell
                 }
             }
         }
+    }
+    
+    private var iobFooterText: Text? {
+        if let lastManualDose = loopManager.lastManualBolus,
+           let formattedBolusValue = insulinFormatter.string(from: LoopQuantity(unit: .internationalUnit, doubleValue: lastManualDose.amount)) {
+
+            let hoursDifference = Date().timeIntervalSince(lastManualDose.startDate) / 3600
+
+            // Build a single Text view
+            let footerText: Text
+            let lastBolusLabel = Text("Last Bolus: ")
+            let lastBolusValue = Text("\(formattedBolusValue) ").fontWeight(.semibold)
+            let icon = Text(Image(systemName: "hourglass.bottomhalf.filled")).foregroundStyle(.secondary)
+            let exactTime = Text("at \(lastManualDose.startDate.formatted(date: .omitted, time: .shortened))").foregroundStyle(.secondary)
+            let roundedTime = Text(" \(Int(hoursDifference.rounded())) hours ago").foregroundStyle(.secondary)
+
+            switch hoursDifference {
+            case ..<6:
+                footerText = lastBolusLabel + lastBolusValue + exactTime
+            case 6..<12:
+                footerText = lastBolusLabel + lastBolusValue.foregroundStyle(.secondary) + icon + roundedTime
+            default:
+                footerText = lastBolusLabel + icon + roundedTime
+            }
+
+            return footerText
+        } else {
+            return nil
+        }
+    }
+
+    @ViewBuilder
+    private func iobFooterViewContent() -> some View {
+        if let iobFooterText = iobFooterText {
+            iobFooterText
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.leading, 36)
+                .padding(.vertical)
+                .accessibilityIdentifier("text_ActiveInsulinFooter")
+        }
+    }
+
+    /// Clears any footer from a (possibly recycled) chart cell. Uses the hide branch of
+    /// `setFooterView`, which keeps the hosting controller in place so the Active Insulin row
+    /// can still re-populate its "Last Bolus" footer — while preventing that footer from
+    /// leaking onto the Glucose/Carbs rows through cell reuse.
+    private func clearChartFooter(_ cell: ChartTableViewCell) {
+        cell.setFooterView(content: nil as (() -> EmptyView)?)
     }
 
     private func tableView(_ tableView: UITableView, updateSubtitleFor cell: ChartTableViewCell, at indexPath: IndexPath) {
@@ -1556,30 +1583,33 @@ final class StatusTableViewController: LoopChartsTableViewController {
             switch ChartRow(rawValue: indexPath.row)! {
             case .glucose:
                 if let eventualGlucose = eventualGlucoseDescription {
-                    cell.setSubtitleLabel(label: String(format: NSLocalizedString("Eventually %@", comment: "The subtitle format describing eventual glucose. (1: localized glucose value description)"), eventualGlucose))
+                    let subtitle = NSMutableAttributedString(string: NSLocalizedString("Eventually", comment: ""), attributes: [.font: UIFont.systemFont(ofSize: 15, weight: .regular)])
+                    let spacer = NSAttributedString(string: "\u{00a0}")
+                    
+                    subtitle.append(spacer)
+                    subtitle.append(eventualGlucose)
+                    
+                    cell.setSubtitleLabel(label: subtitle)
+                    cell.setTitleLabelAccessibilityIdentifier("Glucose")
                 } else {
                     cell.setSubtitleLabel(label: nil)
+                    cell.setTitleLabelAccessibilityIdentifier("Glucose")
                 }
-                cell.doesNavigate = automaticDosingStatus.automaticDosingEnabled || !FeatureFlags.simpleBolusCalculatorEnabled
+                cell.doesNavigate = settingsManager.dosingEnabled || !FeatureFlags.simpleBolusCalculatorEnabled
             case .dose:
                 let integerFormatter = NumberFormatter()
                 integerFormatter.maximumFractionDigits = 0
 
                 if  let total = totalDelivery,
                     let totalString = integerFormatter.string(from: total) {
-                    let concentration = InsulinConcentrationHistory.current
-                    if concentration == .u100 {
-                        cell.setSubtitleLabel(label: String(format: NSLocalizedString("%@ U Total", comment: "The subtitle format describing total insulin. (1: localized insulin total)"), totalString))
-                    } else {
-                        cell.setSubtitleLabel(label: String(format: NSLocalizedString("%1$@ U Total (%2$@ pump units)", comment: "The subtitle format describing total insulin while concentrated insulin is in use. (1: localized insulin total, 2: insulin concentration, e.g. U200)"), totalString, concentration.label))
-                    }
+                    cell.setSubtitleLabel(label: String(format: NSLocalizedString("%@ U Total", comment: "The subtitle format describing total insulin. (1: localized insulin total)"), totalString))
                 } else {
                     cell.setSubtitleLabel(label: nil)
                 }
             case .timeWindow, .activeInsulinAndCarbs, .insulinEffect:
                 break
             }
-        case .hud, .status, .alertWarning:
+        case .presets, .hud, .status, .alertWarning:
             break
         }
     }
@@ -1592,7 +1622,7 @@ final class StatusTableViewController: LoopChartsTableViewController {
             // Compute the height of the HUD, defaulting to 70
             let hudHeight = ceil(hudView?.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize).height ?? 74)
             var availableSize = landscapeMode ? max(tableView.bounds.width, tableView.bounds.height) : tableView.bounds.height
-            availableSize -= (tableView.safeAreaInsets.top + tableView.safeAreaInsets.bottom + tableView.contentInset.top + hudHeight)
+            availableSize -= (tableView.safeAreaInsets.top + tableView.safeAreaInsets.bottom + tableView.contentInset.bottom + hudHeight)
 
             switch ChartRow(rawValue: indexPath.row)! {
             case .timeWindow:
@@ -1609,13 +1639,17 @@ final class StatusTableViewController: LoopChartsTableViewController {
             case .insulinEffect:
                 return UITableView.automaticDimension
             }
-        case .hud, .status, .alertWarning:
+        case .alertWarning:
+            return UITableView.automaticDimension
+        case .presets, .hud, .status:
             return UITableView.automaticDimension
         }
     }
 
     override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         switch Section(rawValue: indexPath.section)! {
+        case .presets:
+            statusTableViewModel.pendingPreset = temporaryPresetsManager.activePreset
         case .alertWarning:
             if alertPermissionsChecker.showWarning {
                 tableView.deselectRow(at: indexPath, animated: true)
@@ -1635,7 +1669,7 @@ final class StatusTableViewController: LoopChartsTableViewController {
                 case .pumpSuspended(let resuming) where !resuming:
                     updateBannerAndHUDandStatusRows(statusRowMode: .pumpSuspended(resuming: true) , newSize: nil, animated: true)
                     deviceManager.pumpManager?.resumeDelivery() { (error) in
-                        DispatchQueue.main.async {
+                        Task { @MainActor in
                             if let error = error {
                                 let alert = UIAlertController(with: error, title: NSLocalizedString("Failed to Resume Insulin Delivery", comment: "The alert title for a resume error"))
                                 self.present(alert, animated: true, completion: nil)
@@ -1646,34 +1680,39 @@ final class StatusTableViewController: LoopChartsTableViewController {
                                 self.updateBannerAndHUDandStatusRows(statusRowMode: self.determineStatusRowMode(), newSize: nil, animated: true)
                                 self.refreshContext.update(with: .insulin)
                                 self.log.debug("[reloadData] after manually resuming suspend")
-                                self.reloadData()
+                                await self.reloadData()
                             }
                         }
                     }
-                case .scheduleOverrideEnabled(let override):
-                    switch override.context {
-                    case .preMeal, .legacyWorkout:
-                        break
-                    default:
-                        let vc = AddEditOverrideTableViewController(glucoseUnit: statusCharts.glucose.glucoseUnit)
-                        vc.inputMode = .editOverride(override)
-                        vc.delegate = self
-                        show(vc, sender: tableView.cellForRow(at: indexPath))
-                    }
-                case .bolusing:
+                case .bolusing(var dose):
+                    bolusState = .canceling
                     updateBannerAndHUDandStatusRows(statusRowMode: .cancelingBolus, newSize: nil, animated: true)
-                    deviceManager.pumpManager?.cancelBolus() { (result) in
-                        DispatchQueue.main.async {
-                            switch result {
-                            case .success:
-                                // show user confirmation and actual delivery amount?
-                                break
-                            case .failure(let error):
-                                self.presentErrorCancelingBolus(error)
-                                if case .inProgress(let dose) = self.bolusState {
-                                    self.updateBannerAndHUDandStatusRows(statusRowMode: .bolusing(dose: dose), newSize: nil, animated: true)
-                                } else {
-                                    self.updateBannerAndHUDandStatusRows(statusRowMode: .hidden, newSize: nil, animated: true)
+                    Task {
+                        try? await Task.sleep(nanoseconds: NSEC_PER_SEC)
+                        dose.deliveredUnits = bolusProgressReporter?.progress.deliveredUnits
+                        self.canceledDose = dose
+                        deviceManager.pumpManager?.cancelBolus() { (result) in
+                            DispatchQueue.main.async {
+                                switch result {
+                                case .success(let canceledDose):
+                                    let doseToReport = canceledDose ?? dose
+                                    self.canceledDose = doseToReport
+                                    self.updateBannerAndHUDandStatusRows(statusRowMode: .canceledBolus(dose: doseToReport), newSize: nil, animated: true)
+                                    self.bolusState = .noBolus
+                                    let display = doseToReport.automatic == true ? Self.canceledAutomaticBolusDisplayDuration : Self.canceledBolusDisplayDuration
+                                    Task {
+                                        try? await Task.sleep(nanoseconds: UInt64(display * Double(NSEC_PER_SEC)))
+                                        self.canceledDose = nil
+                                        self.updateBannerAndHUDandStatusRows(statusRowMode: self.determineStatusRowMode(), newSize: nil, animated: true)
+                                    }
+                                case .failure(let error):
+                                    self.canceledDose = nil
+                                    self.presentErrorCancelingBolus(error)
+                                    if case .noBolus = self.bolusState {
+                                        self.updateBannerAndHUDandStatusRows(statusRowMode: .hidden, newSize: nil, animated: true)
+                                    } else {
+                                        self.updateBannerAndHUDandStatusRows(statusRowMode: .bolusing(dose: dose), newSize: nil, animated: true)
+                                    }
                                 }
                             }
                         }
@@ -1689,11 +1728,11 @@ final class StatusTableViewController: LoopChartsTableViewController {
         case .charts:
             switch ChartRow(rawValue: indexPath.row)! {
             case .glucose:
-                if automaticDosingStatus.automaticDosingEnabled || !FeatureFlags.simpleBolusCalculatorEnabled {
+                if settingsManager.dosingEnabled || !FeatureFlags.simpleBolusCalculatorEnabled {
                     performSegue(withIdentifier: PredictionTableViewController.className, sender: indexPath)
                 }
             case .dose:
-                performSegue(withIdentifier: InsulinDeliveryTableViewController.className, sender: indexPath)
+                showInsulinDelivery(sender: indexPath)
             case .timeWindow, .activeInsulinAndCarbs:
                 tableView.deselectRow(at: indexPath, animated: false)
             case .insulinEffect:
@@ -1703,21 +1742,99 @@ final class StatusTableViewController: LoopChartsTableViewController {
         }
     }
 
+    /// The insulin delivery log, or the older table without a pump.
+    private func showInsulinDelivery(sender indexPath: IndexPath) {
+        let showLegacy = false
+        
+        if !showLegacy, let pumpManager = deviceManager.pumpManager {
+            let hostingController = UIHostingController(
+                rootView: InsulinDeliveryLog(
+                    viewModel: InsulinDeliveryLogViewModel(
+                        loopDataManager: loopManager,
+                        pumpManager: pumpManager
+                    ),
+                    onTapGesture: { [weak navigationController] doseEntry in
+                        Task {
+                            var dosingDecision: StoredDosingDecision?
+                            if let decisionId = doseEntry.decisionId {
+                                do {
+                                    dosingDecision = try await self.loopManager.dosingDecisionStore.findDosingDecisionsById(decisionId)
+                                } catch {
+                                    self.log.error("Error finding dosing decision: %{public}@", String(describing: error))
+                                }
+                            }
+                            
+                            let viewController = CommandResponseViewController(command: { (completionHandler) -> String in
+                                var description = [String]()
+                                
+                                let timeFormatter: DateFormatter = {
+                                    let formatter = DateFormatter()
+                                    
+                                    formatter.dateStyle = .none
+                                    formatter.timeStyle = .short
+                                    
+                                    return formatter
+                                }()
+                                
+                                description.append(timeFormatter.string(from: doseEntry.startDate))
+                                
+                                description.append(String(describing: doseEntry))
+                                
+                                if let dosingDecision {
+                                    description.append(String(describing: dosingDecision))
+                                }
+                                
+                                return description.joined(separator: "\n\n")
+                            })
+                            
+                            navigationController?.pushViewController(viewController, animated: true)
+                        }
+                    },
+                    onEnterManualDose: { [weak self] in
+                        self?.presentManualDoseEntry()
+                    }
+                )
+                .navigationTitle(Text("Insulin"))
+                .environment(\.colorPalette, .default)
+                .environment(\.loopStatusColorPalette, .loopStatus)
+            )
+            
+            hostingController.hidesBottomBarWhenPushed = true
+            
+            navigationController?.pushViewController(
+                hostingController,
+                animated: true
+            )
+        } else {
+            performSegue(withIdentifier: InsulinDeliveryTableViewController.className, sender: indexPath)
+        }
+    }
+
     private func presentInsulinEffectDetail() {
         let detailView = InsulinEffectDetailView(assessment: insulinEffectAssessment)
             .environmentObject(deviceManager.displayGlucosePreference)
         let hostingController = DismissibleHostingController(content: detailView, isModalInPresentation: false, onDisappear: { [weak self] in
             self?.refreshContext.update(with: .status)
-            self?.reloadData()
+            Task { await self?.reloadData() }
         })
         present(hostingController, animated: true)
     }
 
+
+    private func presentManualDoseEntry() {
+        let viewModel = ManualEntryDoseViewModel(delegate: loopManager)
+        let manualEntryDoseView = ManualEntryDoseView(viewModel: viewModel)
+        let hostingController = DismissibleHostingController(rootView: manualEntryDoseView, isModalInPresentation: false)
+        let navigationWrapper = UINavigationController(rootViewController: hostingController)
+        hostingController.navigationItem.leftBarButtonItem = UIBarButtonItem(title: NSLocalizedString("Cancel", comment: ""), style: .plain, target: navigationWrapper, action: #selector(dismissWithAnimation))
+        present(navigationWrapper, animated: true)
+    }
+
     private func presentUnmuteAlertConfirmation() {
-        let title = NSLocalizedString("Unmute Alerts?", comment: "The alert title for unmute alert confirmation")
-        let body = NSLocalizedString("Tap Unmute to resume sound for your alerts and alarms.", comment: "The alert body for unmute alert confirmation")
+        let title = NSLocalizedString("Unmute All App Sounds?", comment: "The alert title for unmute all app sounds confirmation")
+        let body = NSLocalizedString("All app sounds, including sounds for all critical alerts, are currently muted.\n\nTap Unmute to resume app sounds for your alerts.", comment: "The alert body for unmute alert confirmation")
         let action = UIAlertAction(
-            title: NSLocalizedString("Unmute", comment: "The title of the action used to unmute alerts"),
+            title: NSLocalizedString("Unmute", comment: "The title of the action used to unmute app sounds"),
             style: .default) { _ in
                 self.alertMuter.unmuteAlerts()
             }
@@ -1736,6 +1853,43 @@ final class StatusTableViewController: LoopChartsTableViewController {
         let alert = UIAlertController(title: title, message: body, preferredStyle: .alert)
         alert.addAction(action)
         present(alert, animated: true, completion: nil)
+    }
+
+    private func presentCanceledAutomaticBolusInfo() {
+        let title = NSLocalizedString("Automatic Bolus Canceled", comment: "The alert title shown from the info button on a canceled automatic bolus")
+        let body = NSLocalizedString("Loop delivers an automatic bolus when its forecast stays above your correction range. If this dose was not what you expected, an issue report captures the glucose, insulin and settings behind the decision, and is the fastest way for someone to tell you why it happened.\n\nCreate one soon — the data it needs ages out.", comment: "The alert body shown from the info button on a canceled automatic bolus")
+        let alert = UIAlertController(title: title, message: body, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(
+            title: NSLocalizedString("Create Issue Report", comment: "The title of the action that opens the issue report screen"),
+            style: .default) { [weak self] _ in
+                self?.presentIssueReport()
+            })
+        alert.addAction(UIAlertAction(
+            title: NSLocalizedString("Not Now", comment: "The title of the action that dismisses the canceled automatic bolus info alert"),
+            style: .cancel))
+        present(alert, animated: true, completion: nil)
+    }
+
+    private func presentIssueReport() {
+        if let reportProblemView = supportManager.availableSupports.lazy.compactMap({ $0.reportProblemView() }).first {
+            present(DismissibleHostingController(rootView: reportProblemView, isModalInPresentation: false), animated: true)
+            return
+        }
+
+        Task { @MainActor in
+            let date = Date()
+            let report = "Generated: \(date)\n\n" + (await diagnosticReportGenerator.generateDiagnosticReport())
+            let name = "Loop Report \(ISO8601DateFormatter.string(from: date, timeZone: .current, formatOptions: [.withSpaceBetweenDateAndTime, .withInternetDateTime])).md"
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent(name.replacingOccurrences(of: ":", with: "-"))
+            guard (try? report.write(to: url, atomically: true, encoding: .utf8)) != nil else {
+                return
+            }
+            let activityViewController = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+            activityViewController.completionWithItemsHandler = { _, _, _, _ in
+                try? FileManager.default.removeItem(at: url)
+            }
+            present(activityViewController, animated: true)
+        }
     }
 
     // MARK: - Actions
@@ -1761,24 +1915,22 @@ final class StatusTableViewController: LoopChartsTableViewController {
         switch targetViewController {
         case let vc as CarbAbsorptionViewController:
             vc.isOnboardingComplete = onboardingManager.isComplete
-            vc.automaticDosingStatus = automaticDosingStatus
+            vc.automaticDosingEnabled = settingsManager.dosingEnabled
             vc.deviceManager = deviceManager
+            vc.loopDataManager = loopManager
+            vc.analyticsServicesManager = analyticsServicesManager
+            vc.carbStore = carbStore
             vc.hidesBottomBarWhenPushed = true
         case let vc as InsulinDeliveryTableViewController:
-            vc.deviceManager = deviceManager
+            vc.loopDataManager = loopManager
+            vc.doseStore = doseStore
             vc.hidesBottomBarWhenPushed = true
             vc.enableEntryDeletion = FeatureFlags.entryDeletionEnabled
             vc.headerValueLabelColor = .insulinTintColor
-        case let vc as OverrideSelectionViewController:
-            if deviceManager.loopManager.settings.futureOverrideEnabled() {
-                vc.scheduledOverride = deviceManager.loopManager.settings.scheduleOverride
-            }
-            vc.presets = deviceManager.loopManager.settings.overridePresets
-            vc.glucoseUnit = statusCharts.glucose.glucoseUnit
-            vc.overrideHistory = deviceManager.loopManager.overrideHistory.getEvents()
-            vc.delegate = self
         case let vc as PredictionTableViewController:
             vc.deviceManager = deviceManager
+            vc.settingsManager = settingsManager
+            vc.loopDataManager = loopManager
         default:
             break
         }
@@ -1792,12 +1944,15 @@ final class StatusTableViewController: LoopChartsTableViewController {
         presentCarbEntryScreen(nil)
     }
 
-    func presentCarbEntryScreen(_ activity: NSUserActivity?) {
+    func presentCarbEntryScreen(_ activity: NSUserActivity?, value: LoopQuantity? = nil) {
         let navigationWrapper: UINavigationController
-        if FeatureFlags.simpleBolusCalculatorEnabled && !automaticDosingStatus.automaticDosingEnabled {
-            let viewModel = SimpleBolusViewModel(delegate: deviceManager, displayMealEntry: true)
+        if FeatureFlags.simpleBolusCalculatorEnabled && !settingsManager.dosingEnabled {
+            let viewModel = SimpleBolusViewModel(delegate: loopManager, displayMealEntry: true, displayGlucosePreference: deviceManager.displayGlucosePreference)
             if let activity = activity {
                 viewModel.restoreUserActivityState(activity)
+            }
+            if let carbString = value?.doubleValue(for: .gram) {
+                viewModel.enteredCarbString = carbString.formatted()
             }
             let bolusEntryView = SimpleBolusView(viewModel: viewModel).environmentObject(deviceManager.displayGlucosePreference)
             let hostingController = DismissibleHostingController(rootView: bolusEntryView, isModalInPresentation: false)
@@ -1805,7 +1960,10 @@ final class StatusTableViewController: LoopChartsTableViewController {
             hostingController.navigationItem.leftBarButtonItem = UIBarButtonItem(title: NSLocalizedString("Cancel", comment: ""), style: .plain, target: navigationWrapper, action: #selector(dismissWithAnimation))
             present(navigationWrapper, animated: true)
         } else {
-            let viewModel = CarbEntryViewModel(delegate: deviceManager)
+            let viewModel = CarbEntryViewModel(delegate: loopManager)
+            viewModel.carbsQuantity = value?.doubleValue(for: .gram)
+            viewModel.deliveryDelegate = deviceManager
+            viewModel.analyticsServicesManager = loopManager.analyticsServicesManager
             if let activity {
                 viewModel.restoreUserActivityState(activity)
             }
@@ -1814,7 +1972,7 @@ final class StatusTableViewController: LoopChartsTableViewController {
             let hostingController = DismissibleHostingController(rootView: carbEntryView, isModalInPresentation: false)
             present(hostingController, animated: true)
         }
-        deviceManager.analyticsServicesManager.didDisplayCarbEntryScreen()
+        analyticsServicesManager?.didDisplayCarbEntryScreen()
     }
 
     @IBAction func presentBolusScreen() {
@@ -1823,27 +1981,24 @@ final class StatusTableViewController: LoopChartsTableViewController {
     
     @ViewBuilder
     func bolusEntryView(enableManualGlucoseEntry: Bool = false) -> some View {
-        if FeatureFlags.simpleBolusCalculatorEnabled && !automaticDosingStatus.automaticDosingEnabled {
+        if FeatureFlags.simpleBolusCalculatorEnabled && !settingsManager.dosingEnabled {
             SimpleBolusView(
                 viewModel: SimpleBolusViewModel(
-                    delegate: deviceManager,
-                    displayMealEntry: false
+                    delegate: loopManager,
+                    displayMealEntry: false,
+                    displayGlucosePreference: deviceManager.displayGlucosePreference
                 )
             )
             .environmentObject(deviceManager.displayGlucosePreference)
         } else {
             let viewModel: BolusEntryViewModel = {
                 let viewModel = BolusEntryViewModel(
-                    delegate: deviceManager,
+                    delegate: loopManager,
                     screenWidth: UIScreen.main.bounds.width,
                     isManualGlucoseEntryEnabled: enableManualGlucoseEntry
                 )
-                
-                Task { @MainActor in
-                    await viewModel.generateRecommendationAndStartObserving()
-                }
-                
-                viewModel.analyticsServicesManager = deviceManager.analyticsServicesManager
+                viewModel.deliveryDelegate = deviceManager
+                viewModel.analyticsServicesManager = analyticsServicesManager
                 
                 return viewModel
             }()
@@ -1855,199 +2010,70 @@ final class StatusTableViewController: LoopChartsTableViewController {
 
     func presentBolusEntryView(enableManualGlucoseEntry: Bool = false) {
         let hostingController = DismissibleHostingController(
-            content: bolusEntryView(
+            rootView: bolusEntryView(
                 enableManualGlucoseEntry: enableManualGlucoseEntry
-            )
+            ),
+            isModalInPresentation: false
         )
         
         let navigationWrapper = UINavigationController(rootViewController: hostingController)
         hostingController.navigationItem.leftBarButtonItem = UIBarButtonItem(title: NSLocalizedString("Cancel", comment: ""), style: .plain, target: navigationWrapper, action: #selector(dismissWithAnimation))
         present(navigationWrapper, animated: true)
-        deviceManager.analyticsServicesManager.didDisplayBolusScreen()
-    }
-
-    @IBAction func premealButtonTapped(_ sender: UIBarButtonItem) {
-        togglePreMealMode(confirm: false)
+        analyticsServicesManager?.didDisplayBolusScreen()
     }
     
-    func togglePreMealMode(confirm: Bool = true) {
-        if preMealMode == true {
-            if confirm {
-                let alert = UIAlertController(title: "Disable Pre-Meal Preset?", message: "This will remove any currently applied pre-meal preset.", preferredStyle: .alert)
-                alert.addCancelAction()
-                alert.addAction(UIAlertAction(title: "Disable", style: .destructive, handler: { [weak self] _ in
-                    self?.deviceManager.loopManager.mutateSettings { settings in
-                        settings.clearOverride(matching: .preMeal)
-                    }
-                }))
-                present(alert, animated: true)
-            } else {
-                deviceManager.loopManager.mutateSettings { settings in
-                    settings.clearOverride(matching: .preMeal)
-                }
-            }
-        } else {
-            presentPreMealModeAlertController()
-        }
-    }
+    private(set) var isShowingPresets: Bool = false
     
-    func presentPreMealModeAlertController() {
-        let vc = UIAlertController(premealDurationSelectionHandler: { duration in
-            let startDate = Date()
-
-            guard self.workoutMode != true else {
-                // allow cell animation when switching between presets
-                self.deviceManager.loopManager.mutateSettings { settings in
-                    settings.clearOverride()
-                }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-                    self.deviceManager.loopManager.mutateSettings { settings in
-                        settings.enablePreMealOverride(at: startDate, for: duration)
-                    }
-                }
-                return
-            }
-
-            self.deviceManager.loopManager.mutateSettings { settings in
-                settings.enablePreMealOverride(at: startDate, for: duration)
-            }
-        })
-
-        present(vc, animated: true, completion: nil)
-    }
-
-    func presentCustomPresets(confirm: Bool = true) {
-        if workoutMode == true {
-            if confirm {
-                let alert = UIAlertController(title: "Disable Preset?", message: "This will remove any currently applied preset.", preferredStyle: .alert)
-                alert.addCancelAction()
-                alert.addAction(UIAlertAction(title: "Disable", style: .destructive, handler: { [weak self] _ in
-                    self?.deviceManager.loopManager.mutateSettings { settings in
-                        settings.clearOverride()
-                    }
-                }))
-                present(alert, animated: true)
-            } else {
-                deviceManager.loopManager.mutateSettings { settings in
-                    settings.clearOverride()
-                }
-            }
-        } else {
-            if FeatureFlags.sensitivityOverridesEnabled {
-                performSegue(withIdentifier: OverrideSelectionViewController.className, sender: workoutItem)
-            } else {
-                presentWorkoutModeAlertController()
-            }
-        }
-    }
-    
-    func presentWorkoutModeAlertController() {
-        let vc = UIAlertController(workoutDurationSelectionHandler: { duration in
-            let startDate = Date()
-
-            guard self.preMealMode != true else {
-                // allow cell animation when switching between presets
-                self.deviceManager.loopManager.mutateSettings { settings in
-                    settings.clearOverride(matching: .preMeal)
-                }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-                    self.deviceManager.loopManager.mutateSettings { settings in
-                        settings.enableLegacyWorkoutOverride(at: startDate, for: duration)
-                    }
-                }
-                return
-            }
-
-            self.deviceManager.loopManager.mutateSettings { settings in
-                settings.enableLegacyWorkoutOverride(at: startDate, for: duration)
-            }
-        })
-
-        present(vc, animated: true, completion: nil)
-    }
-
-    @IBAction func toggleWorkoutMode(_ sender: UIBarButtonItem) {
-        presentCustomPresets(confirm: false)
+    func presentPresets() {
+        let hostingController = DismissibleHostingController(
+            rootView: PresetsView(
+                roundBasalRate: deviceManager.roundBasalRate,
+                carbStore: deviceManager.carbStore,
+                doseStore: deviceManager.doseStore,
+                glucoseStore: deviceManager.glucoseStore,
+                trainingContent: supportManager.availableSupports.flatMap({ $0.trainingMedia(for: .presets) }),
+                automationHistory: { [weak self] in self?.loopManager.automationHistory ?? [] }
+            )
+            .onAppear { self.isShowingPresets = true }
+            .onDisappear { self.isShowingPresets = false }
+            .environmentObject(deviceManager.displayGlucosePreference)
+            .environment(\.appName, Bundle.main.bundleDisplayName)
+            .environment(\.isInvestigationalDevice, FeatureFlags.isInvestigationalDevice)
+            .environment(\.colorPalette, .default)
+            .environment(\.loopStatusColorPalette, .loopStatus)
+            .environment(\.temporaryPresetsManager, temporaryPresetsManager)
+            .environment(\.settingsManager, settingsManager),
+        isModalInPresentation: false)
+        present(hostingController, animated: true)
     }
     
     @IBAction func onSettingsTapped(_ sender: UIBarButtonItem) {
         presentSettings()
     }
 
-    private func presentSettings() {
-        deviceManager.analyticsServicesManager.didDisplaySettingsScreen()
-        let deletePumpDataFunc: () -> PumpManagerViewModel.DeleteTestingDataFunc? = { [weak self] in
-            (self?.deviceManager.pumpManager is TestingPumpManager) ? {
-                [weak self] in self?.deviceManager.deleteTestingPumpData()
-                } : nil
-        }
-        let deleteCGMDataFunc: () -> CGMManagerViewModel.DeleteTestingDataFunc? = { [weak self] in
-            (self?.deviceManager.cgmManager is TestingCGMManager) ? {
-                [weak self] in self?.deviceManager.deleteTestingCGMData()
-                } : nil
-        }
-        let pumpViewModel = PumpManagerViewModel(
-            image: { [weak self] in self?.deviceManager.pumpManager?.smallImage },
-            name: { [weak self] in self?.deviceManager.pumpManager?.localizedTitle ?? "" },
-            isSetUp: { [weak self] in self?.deviceManager.pumpManager?.isOnboarded == true },
-            availableDevices: deviceManager.availablePumpManagers,
-            deleteTestingDataFunc: deletePumpDataFunc,
-            onTapped: { [weak self] in
-                self?.onPumpTapped()
-            },
-            didTapAddDevice: { [weak self] in
-                self?.addPumpManager(withIdentifier: $0.identifier)
-        })
-
-        let cgmViewModel = CGMManagerViewModel(
-            image: {[weak self] in (self?.deviceManager.cgmManager as? DeviceManagerUI)?.smallImage },
-            name: {[weak self] in self?.deviceManager.cgmManager?.localizedTitle ?? "" },
-            isSetUp: {[weak self] in self?.deviceManager.cgmManager?.isOnboarded == true },
-            availableDevices: deviceManager.availableCGMManagers,
-            deleteTestingDataFunc: deleteCGMDataFunc,
-            onTapped: { [weak self] in
-                self?.onCGMTapped()
-            },
-            didTapAddDevice: { [weak self] in
-                self?.addCGMManager(withIdentifier: $0.identifier)
-        })
-        let servicesViewModel = ServicesViewModel(showServices: FeatureFlags.includeServicesInSettingsEnabled,
-                                                  availableServices: { [weak self] in self?.deviceManager.servicesManager.availableServices ?? [] },
-                                                  activeServices: { [weak self] in self?.deviceManager.servicesManager.activeServices ?? [] },
-                                                  delegate: self)
-        let versionUpdateViewModel = VersionUpdateViewModel(supportManager: supportManager, guidanceColors: .default)
-        let viewModel = SettingsViewModel(alertPermissionsChecker: alertPermissionsChecker,
-                                          alertMuter: alertMuter,
-                                          versionUpdateViewModel: versionUpdateViewModel,
-                                          pumpManagerSettingsViewModel: pumpViewModel,
-                                          cgmManagerSettingsViewModel: cgmViewModel,
-                                          servicesViewModel: servicesViewModel,
-                                          therapySettings: { [weak self] in self?.deviceManager.loopManager.therapySettings ?? TherapySettings() },
-                                          sensitivityOverridesEnabled: FeatureFlags.sensitivityOverridesEnabled,
-                                          initialDosingEnabled: deviceManager.loopManager.settings.dosingEnabled,
-                                          isClosedLoopAllowed: automaticDosingStatus.$isAutomaticDosingAllowed,
-                                          automaticDosingStrategy: deviceManager.loopManager.settings.automaticDosingStrategy,
-                                          initialPodCommunicationIntervalEnabled: deviceManager.loopManager.settings.podCommunicationIntervalEnabled,
-                                          initialPodCommunicationIntervalMinutes: deviceManager.loopManager.settings.podCommunicationInterval.minutes,
-                                          initialSuppressPodCommunicationInBackground: deviceManager.loopManager.settings.suppressPodCommunicationInBackground,
-                                          initialGlucoseDisplayRange: deviceManager.loopManager.settings.glucoseDisplayRange,
-                                          availableSupports: supportManager.availableSupports,
-                                          isOnboardingComplete: onboardingManager.isComplete,
-                                          therapySettingsViewModelDelegate: deviceManager,
-                                          delegate: self)
+    func presentSettings() {
+        analyticsServicesManager?.didDisplaySettingsScreen()
         let hostingController = DismissibleHostingController(
-            rootView: SettingsView(viewModel: viewModel, localizedAppNameAndVersion: supportManager.localizedAppNameAndVersion)
+            rootView: SettingsView(viewModel: statusTableViewModel.settingsViewModel, localizedAppNameAndVersion: supportManager.localizedAppNameAndVersion)
                 .environmentObject(deviceManager.displayGlucosePreference)
-                .environment(\.appName, Bundle.main.bundleDisplayName),
+                .environment(\.appName, Bundle.main.bundleDisplayName)
+                .environment(\.isInvestigationalDevice, FeatureFlags.isInvestigationalDevice)
+                .environment(\.loopStatusColorPalette, .loopStatus)
+                .environment(\.colorPalette, .default)
+                .environment(\.settingsManager, settingsManager)
+                .environment(\.temporaryPresetsManager, temporaryPresetsManager)
+                .environment(\.dosingStrategySelectionEnabled, FeatureFlags.dosingStrategySelectionEnabled),
+
             isModalInPresentation: false)
         present(hostingController, animated: true)
     }
 
     private func onPumpTapped() {
-        guard var settingsViewController = deviceManager.pumpManager?.settingsViewController(bluetoothProvider: deviceManager.bluetoothProvider, colorPalette: .default, allowDebugFeatures: FeatureFlags.allowDebugFeatures, allowedInsulinTypes: deviceManager.allowedInsulinTypes) else {
-            // assert?
+        guard let pumpManager = deviceManager.pumpManager as? PumpManagerUI else {
             return
         }
+
+        var settingsViewController = pumpManager.settingsViewController(bluetoothProvider: deviceManager.bluetoothProvider, colorPalette: .default, allowDebugFeatures: FeatureFlags.allowDebugFeatures, allowedInsulinTypes: deviceManager.allowedInsulinTypes)
         settingsViewController.pumpManagerOnboardingDelegate = deviceManager
         settingsViewController.completionDelegate = self
         show(settingsViewController, sender: self)
@@ -2066,8 +2092,8 @@ final class StatusTableViewController: LoopChartsTableViewController {
     }
 
     private func automaticDosingStatusChanged(_ automaticDosingEnabled: Bool) {
-        updatePresetModeAvailability(automaticDosingEnabled: automaticDosingEnabled)
-        hudView?.loopCompletionHUD.loopIconClosed = automaticDosingEnabled
+        log.debug("automaticDosingStatusChanged -> %{public}@", String(describing: automaticDosingEnabled))
+        hudView?.loopCompletionHUD.loopIconClosed = deviceManager.isAutomaticDosingActive
         hudView?.loopCompletionHUD.closedLoopDisallowedLocalizedDescription = deviceManager.closedLoopDisallowedLocalizedDescription
     }
 
@@ -2089,13 +2115,22 @@ final class StatusTableViewController: LoopChartsTableViewController {
             let cgmStatusTapGestureRecognizer = UITapGestureRecognizer(target: self, action: #selector(cgmStatusTapped(_:)))
             hudView.cgmStatusHUD.addGestureRecognizer(cgmStatusTapGestureRecognizer)
 
+            for hud in [hudView.loopCompletionHUD, hudView.pumpStatusHUD, hudView.cgmStatusHUD] as [UIView] {
+                hud.accessibilityTraits.insert(.button)
+            }
+
             configurePumpManagerHUDViews()
             configureCGMManagerHUDViews()
 
             // when HUD view is initialized, update loop completion HUD (e.g., icon and last loop completed)
             hudView.loopCompletionHUD.stateColors = .loopStatus
-            hudView.loopCompletionHUD.loopIconClosed = automaticDosingStatus.automaticDosingEnabled
-            hudView.loopCompletionHUD.lastLoopCompleted = deviceManager.loopManager.lastLoopCompleted
+            hudView.loopCompletionHUD.loopIconClosed = deviceManager.isAutomaticDosingActive
+            hudView.loopCompletionHUD.lastLoopCompleted = loopManager.lastLoopCompleted
+            hudView.loopCompletionHUD.mostRecentGlucoseDataDate = loopManager.mostRecentGlucoseDataDate
+            hudView.loopCompletionHUD.mostRecentPumpDataDate = loopManager.mostRecentPumpDataDate
+            hudView.loopCompletionHUD.onAgoUpdate = { [weak self] ago in
+                self?.loopCompletionModalViewModel.ago = ago
+            }
 
             hudView.cgmStatusHUD.stateColors = .cgmStatus
             hudView.cgmStatusHUD.tintColor = .label
@@ -2103,8 +2138,10 @@ final class StatusTableViewController: LoopChartsTableViewController {
             hudView.pumpStatusHUD.tintColor = .insulinTintColor
 
             refreshContext.update(with: .status)
-            log.debug("[reloadData] after hudView loaded")
-            reloadData()
+            Task { @MainActor in
+                log.debug("[reloadData] after hudView loaded")
+                await reloadData()
+            }
         }
     }
 
@@ -2135,59 +2172,30 @@ final class StatusTableViewController: LoopChartsTableViewController {
             hudView.addPumpManagerProvidedHUDView(view)
         }
     }
-
+    
+    private lazy var loopCompletionModalViewModel = LoopStatusModalViewModel(
+        deviceManager: deviceManager,
+        loopManager: loopManager,
+        settingsManager: settingsManager
+    )
+    
     @objc private func showLoopCompletionMessage(_: Any) {
-        guard let loopCompletionMessage = hudView?.loopCompletionHUD.loopCompletionMessage else { return }
-        var message = loopCompletionMessage.message
-        if let podCommunicationNote {
-            message += "\n\n" + podCommunicationNote
-        }
-        presentLoopCompletionMessage(title: loopCompletionMessage.title, message: message)
-    }
+        let modalVC = UIHostingController(
+            rootView: LoopStatusModalView(viewModel: loopCompletionModalViewModel,
+                                          onDismiss: { [weak self] in
+                                             self?.dismiss(animated: false)
+                                          },
+                                          onNavigateToSettings: { [weak self] in
+                                              self?.presentSettings()
+                                          })
+                .environment(\.loopStatusColorPalette, .loopStatus)
+        )
+        modalVC.modalPresentationStyle = .overCurrentContext
+        modalVC.view.backgroundColor = UIColor.black.withAlphaComponent(0.4)
+        modalVC.view.frame = view.bounds
+        modalVC.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
 
-    /// With the custom pod communication interval, when the pod last sent data. Information only, never a warning:
-    /// cycles that need no dose change do not contact the pod by design. A dose that fails to reach the pod already
-    /// ages the loop completion HUD.
-    private var podCommunicationNote: String? {
-        let settings = deviceManager.loopManager.settings
-        guard settings.podCommunicationIntervalEnabled, deviceManager.pumpManager != nil else {
-            return nil
-        }
-        let lastPumpData = deviceManager.doseStore.lastAddedPumpData
-        guard lastPumpData != .distantPast else {
-            return nil
-        }
-
-        let formatter = DateComponentsFormatter()
-        formatter.allowedUnits = [.day, .hour, .minute]
-        formatter.maximumUnitCount = 1
-        formatter.unitsStyle = .short
-
-        let ago = max(0, Date().timeIntervalSince(lastPumpData))
-        let interval = LoopSettings.clampedPodCommunicationInterval(settings.podCommunicationInterval)
-        guard let intervalString = formatter.string(from: interval) else {
-            return nil
-        }
-        let agoString: String
-        if ago < .minutes(1) {
-            agoString = NSLocalizedString("less than 1 min ago", comment: "Last pod communication less than a minute ago")
-        } else if let formatted = formatter.string(from: ago) {
-            agoString = String(format: NSLocalizedString("%@ ago", comment: "Time since the last pod communication (1: the localized time interval)"), formatted)
-        } else {
-            return nil
-        }
-
-        return String(format: NSLocalizedString("Last pod communication %1$@. Pod communication interval: %2$@.", comment: "Informational note on the last pod communication in the loop completion message (1: time since the last pod communication) (2: the pod communication interval)"), agoString, intervalString)
-    }
-
-    private func presentLoopCompletionMessage(title: String, message: String) {
-        let action = UIAlertAction(title: NSLocalizedString("Dismiss", comment: "The button label of the action used to dismiss an error alert"),
-                                   style: .default)
-        let alertController = UIAlertController(title: title,
-                                                message: message,
-                                                preferredStyle: .alert)
-        alertController.addAction(action)
-        present(alertController, animated: true)
+        present(modalVC, animated: false)
     }
 
     @objc private func showLastError(_: Any) {
@@ -2205,7 +2213,9 @@ final class StatusTableViewController: LoopChartsTableViewController {
         if let error = error {
             let alertController = UIAlertController(with: error)
             let manualLoopAction = UIAlertAction(title: NSLocalizedString("Retry", comment: "The button text for attempting a manual loop"), style: .default, handler: { _ in
-                self.deviceManager.refreshDeviceData(forcePumpSync: true)
+                Task {
+                    await self.deviceManager.refreshDeviceData(forcePumpSync: true)
+                }
             })
             alertController.addAction(manualLoopAction)
             present(alertController, animated: true)
@@ -2252,12 +2262,7 @@ final class StatusTableViewController: LoopChartsTableViewController {
                 addPumpManager(withIdentifier: availablePumpManager.identifier)
             }
         default:
-            let alert = UIAlertController(availablePumpManagers: availablePumpManagers) { [weak self] (identifier) in
-                self?.addPumpManager(withIdentifier: identifier)
-            }
-            alert.popoverPresentationController?.sourceView = sourceView ?? view
-            alert.popoverPresentationController?.sourceRect = sourceView?.bounds ?? view.bounds
-            present(alert, animated: true, completion: nil)
+            presentPluginPicker(for: .pump)
         }
     }
 
@@ -2270,16 +2275,51 @@ final class StatusTableViewController: LoopChartsTableViewController {
                 addCGMManager(withIdentifier: availableCGMManager.identifier)
             }
         default:
-            let alert = UIAlertController(availableCGMManagers: availableCGMManagers) { [weak self] identifier in
-                self?.addCGMManager(withIdentifier: identifier)
-            }
-            alert.popoverPresentationController?.sourceView = sourceView ?? view
-            alert.popoverPresentationController?.sourceRect = sourceView?.bounds ?? view.bounds
-            present(alert, animated: true, completion: nil)
+            presentPluginPicker(for: .cgm)
         }
     }
 
-
+    private func presentPluginPicker(for pluginType: PluginPickerView.PluginType) {
+        let items: [PluginPickerView.Item] = {
+            switch pluginType {
+            case .cgm:
+                deviceManager.availableCGMManagers.map { PluginPickerView.Item($0) }
+            case .pump:
+                deviceManager.availablePumpManagers.map { PluginPickerView.Item($0) }
+            case .service:
+                servicesManager.availableServices.map { PluginPickerView.Item($0) }
+            }
+        }()
+        
+        let selectionHandler: ((_ identifier: String) -> Void) = { [weak self] identifier in
+            switch pluginType {
+            case .cgm:
+                self?.addCGMManager(withIdentifier: identifier)
+            case .pump:
+                self?.addPumpManager(withIdentifier: identifier)
+            case .service:
+                self?.addService(withIdentifier: identifier)
+            }
+        }
+        
+        let picker = PluginPickerView(
+            pluginType: pluginType,
+            items: items,
+            onSelect: { [weak self] item in
+                self?.dismiss(animated: true) {
+                    selectionHandler(item.id)
+                }
+            },
+            onCancel: { [weak self] in
+                self?.dismiss(animated: true, completion: nil)
+            }
+        )
+        
+        let hostingController = UIHostingController(rootView: picker)
+        hostingController.modalPresentationStyle = .fullScreen
+        present(hostingController, animated: true)
+    }
+    
     // MARK: - Debug Scenarios and Simulated Core Data
 
     var lastOrientation: UIDeviceOrientation?
@@ -2301,9 +2341,11 @@ final class StatusTableViewController: LoopChartsTableViewController {
             } else {
                 rotateTimer?.invalidate()
                 rotateTimer = Timer.scheduledTimer(withTimeInterval: rotateTimerTimeout, repeats: false) { [weak self] _ in
-                    self?.rotateCount = 0
-                    self?.rotateTimer?.invalidate()
-                    self?.rotateTimer = nil
+                    Task { @MainActor [weak self] in
+                        self?.rotateCount = 0
+                        self?.rotateTimer?.invalidate()
+                        self?.rotateTimer = nil
+                    }
                 }
                 rotateCount += 1
             }
@@ -2330,17 +2372,16 @@ final class StatusTableViewController: LoopChartsTableViewController {
             })
         }
         actionSheet.addAction(UIAlertAction(title: "Remove Exports Directory", style: .default) { _ in
-            if let error = self.deviceManager.removeExportsDirectory() {
+            if let error = self.criticalEventLogExportManager.removeExportsDirectory() {
                 self.presentError(error)
             }
         })
         if FeatureFlags.mockTherapySettingsEnabled {
             actionSheet.addAction(UIAlertAction(title: "Mock Therapy Settings", style: .default) { _ in
                 let therapySettings = TherapySettings.mockTherapySettings
-                self.deviceManager.loopManager.mutateSettings { settings in
+                self.settingsManager.mutateLoopSettings { settings in
                     settings.glucoseTargetRangeSchedule = therapySettings.glucoseTargetRangeSchedule
                     settings.preMealTargetRange = therapySettings.correctionRangeOverrides?.preMeal
-                    settings.legacyWorkoutTargetRange = therapySettings.correctionRangeOverrides?.workout
                     settings.suspendThreshold = therapySettings.suspendThreshold
                     settings.maximumBolus = therapySettings.maximumBolus
                     settings.maximumBasalRatePerHour = therapySettings.maximumBasalRatePerHour
@@ -2355,7 +2396,11 @@ final class StatusTableViewController: LoopChartsTableViewController {
             fatalError("Test Crash")
         })
         actionSheet.addAction(UIAlertAction(title: "Delete CGM Manager", style: .destructive) { _ in
-            self.deviceManager.cgmManager?.delete() { }
+            Task { await self.deviceManager.cgmManager?.delete() }
+        })
+
+        actionSheet.addAction(UIAlertAction(title: "Delete Pump Manager", style: .destructive) { _ in
+            Task { await self.deviceManager.pumpManager?.delete() }
         })
 
         actionSheet.addCancelAction()
@@ -2411,7 +2456,7 @@ final class StatusTableViewController: LoopChartsTableViewController {
         }
 
         presentActivityIndicator(title: "Simulated Core Data", message: "Generating simulated historical...") { dismissActivityIndicator in
-            self.deviceManager.purgeHistoricalCoreData() { error in
+            self.simulatedData.purgeHistoricalCoreData() { error in
                 DispatchQueue.main.async {
                     if let error = error {
                         dismissActivityIndicator()
@@ -2419,7 +2464,7 @@ final class StatusTableViewController: LoopChartsTableViewController {
                         return
                     }
 
-                    self.deviceManager.generateSimulatedHistoricalCoreData() { error in
+                    self.simulatedData.generateSimulatedHistoricalCoreData() { error in
                         DispatchQueue.main.async {
                             dismissActivityIndicator()
                             if let error = error {
@@ -2438,7 +2483,7 @@ final class StatusTableViewController: LoopChartsTableViewController {
         }
 
         presentActivityIndicator(title: "Simulated Core Data", message: "Purging historical...") { dismissActivityIndicator in
-            self.deviceManager.purgeHistoricalCoreData() { error in
+            self.simulatedData.purgeHistoricalCoreData() { error in
                 DispatchQueue.main.async {
                     dismissActivityIndicator()
                     if let error = error {
@@ -2504,21 +2549,27 @@ extension StatusTableViewController: CompletionDelegate {
 
 extension StatusTableViewController: PumpManagerStatusObserver {
     func pumpManager(_ pumpManager: PumpManager, didUpdate status: PumpManagerStatus, oldStatus: PumpManagerStatus) {
-        dispatchPrecondition(condition: .onQueue(.main))
         log.default("PumpManager:%{public}@ did update status", String(describing: type(of: pumpManager)))
-
-        basalDeliveryState = status.basalDeliveryState
-        bolusState = status.bolusState
-
-        refreshContext.update(with: .status)
-        reloadData(animated: true)
+        
+        if basalDeliveryState == status.basalDeliveryState,
+           bolusState == status.bolusState
+        {
+            // if the basal and bolus states have not changed, still update UI
+            Task { @MainActor in
+                refreshContext.update(with: .status)
+                await self.reloadData(animated: true)
+            }
+        } else {
+            basalDeliveryState = status.basalDeliveryState
+            bolusState = status.bolusState
+        }
     }
 }
 
 extension StatusTableViewController: CGMManagerStatusObserver {
     func cgmManager(_ manager: CGMManager, didUpdate status: CGMManagerStatus) {
         refreshContext.update(with: .status)
-        reloadData(animated: true)
+        Task { await reloadData(animated: true) }
     }
 }
 
@@ -2532,59 +2583,11 @@ extension StatusTableViewController: DoseProgressObserver {
             self.bolusProgressReporter = nil
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: {
                 self.bolusState = .noBolus
-                self.reloadData(animated: true)
+                Task {
+                    self.refreshContext.update(with: .insulin)
+                    await self.reloadData(animated: true)
+                }
             })
-        }
-    }
-}
-
-extension StatusTableViewController: OverrideSelectionViewControllerDelegate {
-    func overrideSelectionViewController(_ vc: OverrideSelectionViewController, didUpdatePresets presets: [TemporaryScheduleOverridePreset]) {
-        deviceManager.loopManager.mutateSettings { settings in
-            settings.overridePresets = presets
-        }
-    }
-
-    func overrideSelectionViewController(_ vc: OverrideSelectionViewController, didConfirmOverride override: TemporaryScheduleOverride) {
-        deviceManager.loopManager.mutateSettings { settings in
-            settings.scheduleOverride = override
-        }
-    }
-
-    func overrideSelectionViewController(_ vc: OverrideSelectionViewController, didConfirmPreset preset: TemporaryScheduleOverridePreset) {
-        let intent = EnableOverridePresetIntent()
-        intent.overrideName = preset.name
-
-        let interaction = INInteraction(intent: intent, response: nil)
-        interaction.identifier = preset.id.uuidString
-        interaction.groupIdentifier = preset.name
-        interaction.donate { (error) in
-            if let error = error {
-                os_log(.error, "Failed to donate intent: %{public}@", String(describing: error))
-            }
-        }
-        deviceManager.loopManager.mutateSettings { settings in
-            settings.scheduleOverride = preset.createOverride(enactTrigger: .local)
-        }
-    }
-
-    func overrideSelectionViewController(_ vc: OverrideSelectionViewController, didCancelOverride override: TemporaryScheduleOverride) {
-        deviceManager.loopManager.mutateSettings { settings in
-            settings.scheduleOverride = nil
-        }
-    }
-}
-
-extension StatusTableViewController: AddEditOverrideTableViewControllerDelegate {
-    func addEditOverrideTableViewController(_ vc: AddEditOverrideTableViewController, didSaveOverride override: TemporaryScheduleOverride) {
-        deviceManager.loopManager.mutateSettings { settings in
-            settings.scheduleOverride = override
-        }
-    }
-
-    func addEditOverrideTableViewController(_ vc: AddEditOverrideTableViewController, didCancelOverride override: TemporaryScheduleOverride) {
-        deviceManager.loopManager.mutateSettings { settings in
-            settings.scheduleOverride = nil
         }
     }
 }
@@ -2609,9 +2612,9 @@ extension StatusTableViewController {
 
 extension StatusTableViewController {
     fileprivate func addPumpManager(withIdentifier identifier: String) {
-        guard let maximumBasalRate = deviceManager.loopManager.settings.maximumBasalRatePerHour,
-              let maxBolus = deviceManager.loopManager.settings.maximumBolus,
-              let basalSchedule = deviceManager.loopManager.settings.basalRateSchedule else
+        guard let maximumBasalRate = settingsManager.settings.maximumBasalRatePerHour,
+              let maxBolus = settingsManager.settings.maximumBolus,
+              let basalSchedule = settingsManager.settings.basalRateSchedule else
         {
             log.error("Failure to setup pump manager: incomplete settings")
             return
@@ -2639,18 +2642,33 @@ extension StatusTableViewController {
 extension StatusTableViewController: BluetoothObserver {
     func bluetoothDidUpdateState(_ state: BluetoothState) {
         refreshContext.update(with: .status)
-        reloadData(animated: true)
+        Task { await reloadData(animated: true) }
     }
 }
 
 // MARK: - SettingsViewModel delegation
 extension StatusTableViewController: SettingsViewModelDelegate {
+    var automaticDosingEnabled: Bool {
+        get {
+            settingsManager.dosingEnabled
+        }
+        set {
+            if settingsManager.dosingEnabled != newValue {
+                settingsManager.dosingEnabled = newValue
+            }
+        }
+    }
+    
     var closedLoopDescriptiveText: String? {
         return deviceManager.closedLoopDisallowedLocalizedDescription
     }
+    
+    var automationHistory: [AutomationHistoryEntry] {
+        loopManager.automationHistory
+    }
 
     func dosingEnabledChanged(_ value: Bool) {
-        deviceManager.loopManager.mutateSettings { settings in
+        settingsManager.mutateLoopSettings { settings in
             settings.dosingEnabled = value
         }
 
@@ -2658,31 +2676,31 @@ extension StatusTableViewController: SettingsViewModelDelegate {
     }
     
     func dosingStrategyChanged(_ strategy: AutomaticDosingStrategy) {
-        self.deviceManager.loopManager.mutateSettings { settings in
+        settingsManager.mutateLoopSettings { settings in
             settings.automaticDosingStrategy = strategy
         }
     }
 
     func podCommunicationIntervalEnabledChanged(_ enabled: Bool) {
-        deviceManager.loopManager.mutateSettings { settings in
+        settingsManager.mutateLoopSettings { settings in
             settings.podCommunicationIntervalEnabled = enabled
         }
     }
 
     func podCommunicationIntervalChanged(_ interval: TimeInterval) {
-        deviceManager.loopManager.mutateSettings { settings in
+        settingsManager.mutateLoopSettings { settings in
             settings.podCommunicationInterval = LoopSettings.clampedPodCommunicationInterval(interval)
         }
     }
 
     func suppressPodCommunicationInBackgroundChanged(_ enabled: Bool) {
-        deviceManager.loopManager.mutateSettings { settings in
+        settingsManager.mutateLoopSettings { settings in
             settings.suppressPodCommunicationInBackground = enabled
         }
     }
 
     func glucoseDisplayRangeChanged(_ range: GlucoseDisplayRange) {
-        deviceManager.loopManager.mutateSettings { settings in
+        settingsManager.mutateLoopSettings { settings in
             settings.glucoseDisplayRange = range
         }
     }
@@ -2692,13 +2710,13 @@ extension StatusTableViewController: SettingsViewModelDelegate {
 
 extension StatusTableViewController: ServicesViewModelDelegate {
     func addService(withIdentifier identifier: String) {
-        switch deviceManager.servicesManager.setupService(withIdentifier: identifier) {
+        switch servicesManager.setupService(withIdentifier: identifier) {
         case .failure(let error):
             log.default("Failure to setup service with identifier '%{public}@': %{public}@", identifier, String(describing: error))
         case .success(let success):
             switch success {
             case .userInteractionRequired(var setupViewController):
-                setupViewController.serviceOnboardingDelegate = deviceManager.servicesManager
+                setupViewController.serviceOnboardingDelegate = servicesManager
                 setupViewController.completionDelegate = self
                 show(setupViewController, sender: self)
             case .createdAndOnboarded:
@@ -2708,25 +2726,43 @@ extension StatusTableViewController: ServicesViewModelDelegate {
     }
 
     func gotoService(withIdentifier identifier: String) {
-        guard let serviceUI = deviceManager.servicesManager.activeServices.first(where: { $0.pluginIdentifier == identifier }) as? ServiceUI else {
+        guard let serviceUI = servicesManager.activeServices.first(where: { $0.pluginIdentifier == identifier }) as? ServiceUI else {
             return
         }
         showServiceSettings(serviceUI)
     }
 
     fileprivate func showServiceSettings(_ serviceUI: ServiceUI) {
-        var settingsViewController = serviceUI.settingsViewController(colorPalette: .default)
-        settingsViewController.serviceOnboardingDelegate = deviceManager.servicesManager
+        var settingsViewController = serviceUI.settingsViewController(colorPalette: .default, allowDebugFeatures: FeatureFlags.allowDebugFeatures)
+        settingsViewController.serviceOnboardingDelegate = servicesManager
         settingsViewController.completionDelegate = self
         show(settingsViewController, sender: self)
     }
 }
 
-private extension UITableViewCell {
-    // Without a top status bar, the banner runs to the top edge and the display corners round it.
-    func applyFullBleedBackground() {
-        backgroundConfiguration?.backgroundInsets = NSDirectionalEdgeInsets(top: 0, leading: 0, bottom: 5, trailing: 0)
-        backgroundConfiguration?.cornerRadius = 0
+extension StatusTableViewController {
+    override func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        updateStatusBar()
+    }
+}
+
+// Without a top status bar, the banner runs to the top edge and the display corners round it.
+private struct WarningBannerStyle: ViewModifier {
+    let fullBleedTopInset: CGFloat?
+
+    func body(content: Content) -> some View {
+        if let fullBleedTopInset {
+            content
+                .padding(.top, fullBleedTopInset)
+                .padding(.horizontal, 24)
+                .padding(.bottom, 12)
+                .background(Color.critical)
+        } else {
+            content
+                .padding(8)
+                .background(Color.critical.cornerRadius(10))
+                .padding([.top, .horizontal], 8)
+        }
     }
 }
 

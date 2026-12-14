@@ -22,7 +22,7 @@ struct LiveActivityManagementView: View {
             List {
                 Section(header: Text("Lock Screen / Dynamic Island / CarPlay")) {
                     Toggle(NSLocalizedString("Enabled", comment: "Title for enable live activity toggle"), isOn: $viewModel.enabled)
-                        .onChange(of: viewModel.enabled) { _ in
+                        .onChange(of: viewModel.enabled) {
                             self.isDirty = previousViewModel.enabled != viewModel.enabled
                         }
                 }
@@ -39,12 +39,16 @@ struct LiveActivityManagementView: View {
                                 .foregroundStyle(viewModel.isEditingMode ? .blue : .primary)
                         },
                         expandedContent: {
-                            ResizeablePicker(selection: self.$viewModel.mode.animation(),
-                                             data: LiveActivityMode.all,
-                                             formatter: { $0.name() })
+                            Picker(selection: $viewModel.mode.animation(), label: EmptyView()) {
+                                ForEach(LiveActivityMode.all, id: \.self) { mode in
+                                    Text(mode.name()).tag(mode)
+                                }
+                            }
+                            .pickerStyle(.wheel)
+                            .labelsHidden()
                         }
                     )
-                    .onChange(of: viewModel.mode) { _ in
+                    .onChange(of: viewModel.mode) {
                         self.isDirty = previousViewModel.mode != viewModel.mode
                     }
                 }
@@ -52,7 +56,7 @@ struct LiveActivityManagementView: View {
                 Section(header: Text("Display Control Options")) {
                     Toggle(NSLocalizedString("Display prediction in plot", comment: "Title for prediction line toggle"), isOn: $viewModel.addPredictiveLine)
                         .transition(.move(edge: viewModel.mode == .large ? .top : .bottom))
-                        .onChange(of: viewModel.addPredictiveLine) { _ in
+                        .onChange(of: viewModel.addPredictiveLine) {
                             self.isDirty = previousViewModel.addPredictiveLine != viewModel.addPredictiveLine
                         }
                 }

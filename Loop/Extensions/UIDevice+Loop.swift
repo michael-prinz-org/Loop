@@ -32,12 +32,13 @@ extension UIDevice {
 
     public var controllerStatus: StoredDosingDecision.ControllerStatus {
         return StoredDosingDecision.ControllerStatus(batteryState: isBatteryMonitoringEnabled ? batteryState.batteryState : nil,
-                                                     batteryLevel: isBatteryMonitoringEnabled && batteryLevel != -1.0 ? batteryLevel : nil)   // -1.0 indicates unknown
+                                                     batteryLevel: isBatteryMonitoringEnabled && batteryLevel != -1.0 ? batteryLevel : nil,   // -1.0 indicates unknown
+                                                     build: BuildDetails.default.controllerBuild)
     }
 }
 
 extension UIDevice {
-    func generateDiagnosticReport(_ completion: @escaping (_ report: String) -> Void) {
+    func generateDiagnosticReport() -> String {
         var report: [String] = [
             "## Device",
             "",
@@ -53,7 +54,7 @@ extension UIDevice {
                 "* batteryState: \(String(describing: batteryState))",
             ]
         }
-        completion(report.joined(separator: "\n"))
+        return report.joined(separator: "\n")
     }
 }
 
@@ -74,7 +75,7 @@ extension UIDevice.BatteryState {
     }
 }
 
-extension UIDevice.BatteryState: CustomStringConvertible {
+extension UIDevice.BatteryState: @retroactive CustomStringConvertible {
     public var description: String {
         switch self {
         case .unknown:

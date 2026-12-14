@@ -1,5 +1,5 @@
 //
-//  LoopDataManager.swift
+//  LoopDosingManager.swift
 //  WatchApp Extension
 //
 //  Created by Bharat Mediratta on 6/21/18.
@@ -12,24 +12,60 @@ import LoopKit
 import LoopCore
 import WatchConnectivity
 import os.log
+import UserNotifications
+import WatchKit
 
-
+@MainActor
+@Observable
 class LoopDataManager {
+    static let shared = LoopDataManager()
+
     let carbStore: CarbStore
 
-    let glucoseStore: GlucoseStore
+    var glucoseStore: GlucoseStore?
 
+    @ObservationIgnored
     @PersistedProperty(key: "Settings")
-    private var rawSettings: LoopSettings.RawValue?
+    private var rawWatchInfo: LoopSettingsUserInfo.RawValue?
+
+    @ObservationIgnored
+    @PersistedProperty(key: "WatchContext")
+    private var rawWatchContext: WatchContext.RawValue?
 
     // Main queue only
-    var settings: LoopSettings {
+    var watchInfo: LoopSettingsUserInfo {
         didSet {
             needsDidUpdateContextNotification = true
             sendDidUpdateContextNotificationIfNecessary()
-            rawSettings = settings.rawValue
+            rawWatchInfo = watchInfo.rawValue
         }
     }
+
+    var pendingPresetReminder: PendingPresetReminder?
+
+    var pendingPreset: SelectablePreset? {
+        if let presetIdentifier = pendingPresetReminder?.presetIdentifier {
+            return selectablePresets.first(where: { $0.id == presetIdentifier })!
+        } else {
+            return nil
+        }
+    }
+
+    var activePreset: SelectablePreset? {
+        guard let presetId = watchInfo.scheduleOverride?.presetId else {
+            return nil
+        }
+        return selectablePresets.first(where: { $0.id == presetId })
+    }
+
+    var glucoseChartScene: GlucoseChartScene = {
+        let s = GlucoseChartScene()
+        s.size = WKInterfaceDevice.current().screenBounds.size
+        return s
+    }()
+
+    // When set, user will be navigated to carbs/bolus flow
+    var bolusViewModel: CarbAndBolusFlowViewModel?
 
     // Main queue only
     var supportedBolusVolumes = UserDefaults.standard.supportedBolusVolumes {
@@ -40,17 +76,24 @@ class LoopDataManager {
         }
     }
 
-    private let log = OSLog(category: "LoopDataManager")
+    private let log = OSLog(category: "LoopDosingManager")
 
     // Main queue only
     private(set) var activeContext: WatchContext? {
         didSet {
+            rawWatchContext = activeContext?.rawValue
             needsDidUpdateContextNotification = true
             sendDidUpdateContextNotificationIfNecessary()
         }
     }
 
     private var needsDidUpdateContextNotification: Bool = false
+
+    /// The newest reading from the watch's own connection to the CGM. Main queue only.
+    private(set) var latestDirectGlucose: NewGlucoseSample?
+
+    /// Bumped once the watch's own readings are in the store, for the chart.
+    private(set) var directGlucoseRevision = 0
 
     /// The last attempt to backfill glucose. We use a date because the message timeout is longer
     /// than our desired retry interval, so we allow multiple messages in-flight
@@ -66,20 +109,34 @@ class LoopDataManager {
         carbStore = CarbStore(
             cacheStore: cacheStore,
             cacheLength: .hours(24),    // Require 24 hours to store recent carbs "since midnight" for CarbEntryListController
-            defaultAbsorptionTimes: LoopCoreConstants.defaultCarbAbsorptionTimes,
-            syncVersion: 0,
-            provenanceIdentifier: HKSource.default().bundleIdentifier
-        )
-        glucoseStore = GlucoseStore(
-            cacheStore: cacheStore,
-            cacheLength: .hours(4),
-            provenanceIdentifier: HKSource.default().bundleIdentifier
+            syncVersion: 0
         )
 
-        settings = LoopSettings()
+        self.watchInfo = LoopSettingsUserInfo(
+            loopSettings: LoopSettings(),
+            scheduleOverride: nil
+        )
 
-        if let rawSettings = rawSettings, let storedSettings = LoopSettings(rawValue: rawSettings) {
-            self.settings = storedSettings
+        // Give GlucoseStore its own Core Data stack rather than sharing `cacheStore` with
+        // CarbStore. GlucoseStore drives its context exclusively with the async
+        // `context.perform` API, while CarbStore uses `performAndWait`. Sharing one serial
+        // context between the two mixes those concurrency models and can race, producing a
+        // torn read of a freshly-inserted CachedGlucoseObject (a nil required attribute).
+        // A dedicated context removes that cross-store contention.
+        let glucoseCacheStore = PersistenceController.controllerInLocalDirectory(named: "com.loopkit.LoopKit.Glucose")
+        Task {
+            glucoseStore = await GlucoseStore(
+                cacheStore: glucoseCacheStore,
+                cacheLength: .hours(4)
+            )
+        }
+
+        if let rawWatchInfo, let watchInfo = LoopSettingsUserInfo(rawValue: rawWatchInfo) {
+            self.watchInfo = watchInfo
+        }
+
+        if let rawWatchContext, let watchContext = WatchContext(rawValue: rawWatchContext) {
+            self.activeContext = watchContext
         }
     }
 }
@@ -94,10 +151,56 @@ extension LoopDataManager {
 
         if activeContext == nil || context.shouldReplace(activeContext!) {
             if let newGlucoseSample = context.newGlucoseSample {
-                self.glucoseStore.addGlucoseSamples([newGlucoseSample]) { (_) in }
+                Task {
+                    try? await self.glucoseStore?.addGlucoseSamples([newGlucoseSample])
+                }
             }
             activeContext = context
         }
+        WatchCGMHost.shared.update(from: context)
+    }
+
+    /// Readings from the watch's own connection to the CGM. Stored beside the phone's (the same
+    /// reading from both carries the same sync identifier, so the store keeps one) and shown while
+    /// newer than the phone's.
+    func addDirectGlucose(_ samples: [NewGlucoseSample]) {
+        dispatchPrecondition(condition: .onQueue(.main))
+        guard let latest = samples.max(by: { $0.date < $1.date }) else { return }
+        if latestDirectGlucose.map({ latest.date > $0.date }) ?? true {
+            latestDirectGlucose = latest
+        }
+        Task {
+            do {
+                _ = try await self.glucoseStore?.addGlucoseSamples(samples)
+            } catch {
+                self.log.error("Failure adding direct glucose samples: %{public}@", String(describing: error))
+            }
+            self.directGlucoseRevision += 1
+            self.needsDidUpdateContextNotification = true
+            self.sendDidUpdateContextNotificationIfNecessary()
+        }
+    }
+
+    func directGlucoseDidEnd() {
+        latestDirectGlucose = nil
+    }
+
+    /// The phone's context, with the watch's own reading in place of the phone's when it is newer.
+    var glucoseDisplayContext: WatchContext? {
+        guard let activeContext else { return nil }
+        guard let direct = latestDirectGlucose, direct.date > activeContext.glucoseDate ?? .distantPast,
+              let context = WatchContext(rawValue: activeContext.rawValue) else {
+            return activeContext
+        }
+        context.glucose = direct.quantity
+        context.glucoseDate = direct.date
+        context.glucoseTrend = direct.trend
+        context.glucoseTrendRate = direct.trendRate
+        context.glucoseCondition = direct.condition
+        context.glucoseIsDisplayOnly = direct.isDisplayOnly
+        context.glucoseWasUserEntered = direct.wasUserEntered
+        context.glucoseSyncIdentifier = direct.syncIdentifier
+        return context
     }
 
     func sendDidUpdateContextNotificationIfNecessary() {
@@ -109,10 +212,18 @@ extension LoopDataManager {
         }
     }
 
+    func sendUserSelectedNotificationActionMessage(alertIdentifier: String, managerIdentifier: String, actionIdentifier: String) async {
+        await WCSession.default.sendUserSelectedNotificationActionMessage(
+            alertIdentifier: alertIdentifier,
+            managerIdentifier: managerIdentifier,
+            actionIdentifier: actionIdentifier
+        )
+    }
+
     func requestCarbBackfill() {
         dispatchPrecondition(condition: .onQueue(.main))
 
-        let start = min(Calendar.current.startOfDay(for: Date()), Date(timeIntervalSinceNow: -carbStore.maximumAbsorptionTimeInterval))
+        let start = min(Calendar.current.startOfDay(for: Date()), Date(timeIntervalSinceNow: -LoopCoreConstants.maximumCarbAbsorptionTimeInterval))
         let userInfo = CarbBackfillRequestUserInfo(startDate: start)
         WCSession.default.sendCarbBackfillRequestMessage(userInfo) { (result) in
             switch result {
@@ -133,14 +244,23 @@ extension LoopDataManager {
     func requestGlucoseBackfillIfNecessary() -> Bool {
         dispatchPrecondition(condition: .onQueue(.main))
 
+        // Throttle: don't re-request within the stale window of our last attempt.
         guard lastGlucoseBackfill < .staleGlucoseCutoff else {
             log.default("Skipping glucose backfill request because our latest attempt was %{public}@", String(describing: lastGlucoseBackfill))
             return false
         }
 
         // Loop doesn't read data from HealthKit anymore, and its local watch data is truly ephemeral
-        // to power the chart. Fetch enough data to populate the display of the chart.
-        let latestDate = max(lastGlucoseBackfill, .earliestGlucoseCutoff)
+        // to power the chart. Backfill from just after our most recent stored sample so the phone
+        // returns exactly what we're missing (no overlap); if we have nothing recent, fall back to
+        // the earliest cutoff to repopulate the whole chart window.
+        // The watch's own readings don't mean the phone's are here: start no later than the phone's
+        // last reading, and the store drops what it already has.
+        var latestSampleDate = glucoseStore?.latestGlucose?.startDate ?? .distantPast
+        if latestDirectGlucose != nil, let phoneGlucoseDate = activeContext?.glucoseDate {
+            latestSampleDate = min(latestSampleDate, phoneGlucoseDate)
+        }
+        let latestDate = max(latestSampleDate, .earliestGlucoseCutoff)
         guard latestDate < .staleGlucoseCutoff else {
             self.log.default("Skipping glucose backfill request because our latest sample date is %{public}@", String(describing: latestDate))
             return false
@@ -151,15 +271,18 @@ extension LoopDataManager {
         WCSession.default.sendGlucoseBackfillRequestMessage(userInfo) { (result) in
             switch result {
             case .success(let context):
-                self.glucoseStore.setSyncGlucoseSamples(context.samples) { (error) in
-                    if let error = error {
-                        self.log.error("Failure setting sync glucose samples: %{public}@", String(describing: error))
-                    } else if !context.samples.isEmpty {
-                        // The complication chart reads these samples; redraw it instead of waiting for the next context.
-                        DispatchQueue.main.async {
-                            self.needsDidUpdateContextNotification = true
-                            self.sendDidUpdateContextNotificationIfNecessary()
+                Task {
+                    do {
+                        try await self.glucoseStore?.setSyncGlucoseSamples(context.samples)
+                        if !context.samples.isEmpty {
+                            // The complication chart reads these samples; redraw it instead of waiting for the next context.
+                            DispatchQueue.main.async {
+                                self.needsDidUpdateContextNotification = true
+                                self.sendDidUpdateContextNotificationIfNecessary()
+                            }
                         }
+                    } catch {
+                        self.log.error("Failure setting sync glucose samples: %{public}@", String(describing: error))
                     }
                 }
             case .failure:
@@ -172,6 +295,12 @@ extension LoopDataManager {
         }
 
         return true
+    }
+
+    func requestSettingsUpdate() async {
+        if let settings = try? await WCSession.default.fetchSettings() {
+            self.watchInfo = settings
+        }
     }
 
     func requestContextUpdate(completion: @escaping () -> Void = { }) {
@@ -187,42 +316,120 @@ extension LoopDataManager {
             }
         })
     }
+
+    func clearOverride() async throws {
+        var watchInfoUpdate = self.watchInfo
+        watchInfoUpdate.scheduleOverride = nil
+        try await WCSession.default.sendSetPreset(presetIdentifier: nil, alertIdentifier: nil)
+        watchInfo = watchInfoUpdate
+    }
+
+    func activateOverride(_ override: TemporaryScheduleOverride, alertIdentifierToAcknowledge: String? = nil) async throws {
+        var watchInfoUpdate = self.watchInfo
+        watchInfoUpdate.scheduleOverride = override
+        try await WCSession.default.sendSetPreset(presetIdentifier: override.presetId, alertIdentifier: alertIdentifierToAcknowledge)
+        watchInfo = watchInfoUpdate
+    }
+
+    func acknowledgeAlert(alertIdentifier: String, managerIdentifier: String) async throws {
+        self.log.default("Acknowledging alert %{public}@ : %{public}@", alertIdentifier, managerIdentifier)
+        try await WCSession.default.sendAcknowledgeAlert(alertIdentifier: alertIdentifier, managerIdentifier: managerIdentifier)
+    }
+
+    var selectablePresets: [SelectablePreset] {
+        var presets: [SelectablePreset] = []
+
+        let settings = watchInfo.loopSettings
+
+        if let preMealTargetRange = settings.preMealTargetRange {
+            presets.append(.preMeal(range: preMealTargetRange))
+        }
+
+        presets.append(contentsOf: settings.overridePresets.map { override in
+            if override.id.hasPrefix("activity-"), let activityPreset = ActivityPreset(preset: override) {
+                return .activity(activityPreset)
+            } else {
+                return .custom(override)
+            }
+        })
+
+        ActivityPreset.ActivityType.allCases.forEach { activityType in
+            if !settings.overridePresets.contains(where: { $0.id == activityType.id }) {
+                presets.append(
+                    .activity(
+                        ActivityPreset(
+                            activityType: activityType,
+                            preset: activityType.completeDefaultPreset
+                        )
+                    )
+                )
+            }
+        }
+
+        return presets
+    }
+
+    var listedPresets: [SelectablePreset] {
+        selectablePresets.filter { preset in
+            if case .activity = preset {
+                return watchInfo.showsActivityPresets
+            }
+            return true
+        }
+    }
+
+    var glucoseValue: String {
+        guard let activeContext = glucoseDisplayContext,
+              let glucose = activeContext.glucose,
+              let unit = activeContext.displayGlucoseUnit else
+        {
+            return "- - -"
+        }
+
+        let formatter = NumberFormatter.glucoseFormatter(for: unit)
+
+        var glucoseValue: String
+
+        if let glucoseCondition = activeContext.glucoseCondition {
+            glucoseValue = glucoseCondition.localizedDescription
+        } else {
+            glucoseValue = formatter.string(from: glucose.doubleValue(for: unit)) ?? "???"
+        }
+
+        let trend = activeContext.glucoseTrend?.arrows ?? ""
+        return glucoseValue + trend
+    }
 }
 
 extension LoopDataManager {
-    var displayGlucoseUnit: HKUnit {
+    var displayGlucoseUnit: LoopUnit {
         activeContext?.displayGlucoseUnit ?? .milligramsPerDeciliter
     }
 }
 
 extension LoopDataManager {
-    func generateChartData(completion: @escaping (GlucoseChartData?) -> Void) {
+
+    func generateChartData() async -> GlucoseChartData? {
         guard let activeContext = activeContext else {
-            completion(nil)
-            return
+            return nil
         }
 
-        glucoseStore.getGlucoseSamples(start: .earliestGlucoseCutoff) { result in
-            var historicalGlucose: [StoredGlucoseSample]?
-            switch result {
-            case .failure(let error):
-                self.log.error("Failure getting glucose samples: %{public}@", String(describing: error))
-                historicalGlucose = nil
-            case .success(let samples):
-                historicalGlucose = samples
-            }
-            let chartData = GlucoseChartData(
-                unit: activeContext.displayGlucoseUnit,
-                glucoseSettings: self.settings,
-                eventualGlucose: activeContext.eventualGlucose,
-                eventualGlucoseDisplayTier: activeContext.eventualGlucoseDisplayTier,
-                correctionRange: self.settings.glucoseTargetRangeSchedule,
-                preMealOverride: self.settings.preMealOverride,
-                scheduleOverride: self.settings.scheduleOverride,
-                historicalGlucose: historicalGlucose,
-                predictedGlucose: activeContext.predictedGlucose?.values
-            )
-            completion(chartData)
+        var historicalGlucose: [StoredGlucoseSample]?
+        do {
+            historicalGlucose = try await glucoseStore?.getGlucoseSamples(start: .earliestGlucoseCutoff)
+        } catch {
+            self.log.error("Failure getting glucose samples: %{public}@", String(describing: error))
         }
+        let chartData = GlucoseChartData(
+            unit: activeContext.displayGlucoseUnit,
+            glucoseSettings: self.watchInfo.loopSettings,
+            eventualGlucose: activeContext.eventualGlucose,
+            eventualGlucoseDisplayTier: activeContext.eventualGlucoseDisplayTier,
+            correctionRange: self.watchInfo.loopSettings.glucoseTargetRangeSchedule,
+            scheduleOverride: self.watchInfo.scheduleOverride,
+            historicalGlucose: historicalGlucose,
+            predictedGlucose: activeContext.predictedGlucose?.values
+        )
+        return chartData
     }
 }

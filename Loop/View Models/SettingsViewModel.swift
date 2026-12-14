@@ -11,7 +11,6 @@ import LoopCore
 import LoopKit
 import LoopKitUI
 import SwiftUI
-import HealthKit
 
 public class DeviceViewModel<T>: ObservableObject {
     public typealias DeleteTestingDataFunc = () -> Void
@@ -20,8 +19,8 @@ public class DeviceViewModel<T>: ObservableObject {
     let image: () -> UIImage?
     let name: () -> String
     let deleteTestingDataFunc: () -> DeleteTestingDataFunc?
-    let didTap: () -> Void
-    let didTapAdd: (_ device: T) -> Void
+    var didTap: () -> Void
+    var didTapAdd: (_ device: T) -> Void
     var isTestingDevice: Bool {
         return deleteTestingDataFunc() != nil
     }
@@ -57,9 +56,12 @@ public protocol SettingsViewModelDelegate: AnyObject {
     func suppressPodCommunicationInBackgroundChanged(_: Bool)
     func glucoseDisplayRangeChanged(_: GlucoseDisplayRange)
     var closedLoopDescriptiveText: String? { get }
+    var automaticDosingEnabled: Bool { get set }
+    var automationHistory: [AutomationHistoryEntry] { get }
 }
 
-public class SettingsViewModel: ObservableObject {
+@Observable
+class SettingsViewModel {
     
     let alertPermissionsChecker: AlertPermissionsChecker
 
@@ -67,49 +69,68 @@ public class SettingsViewModel: ObservableObject {
 
     let versionUpdateViewModel: VersionUpdateViewModel
     
-    private weak var delegate: SettingsViewModelDelegate?
+    weak var delegate: SettingsViewModelDelegate?
+    
+    weak var deliveryDelegate: DeliveryDelegate?
 
     var availableSupports: [SupportUI]
     let pumpManagerSettingsViewModel: PumpManagerViewModel
     let cgmManagerSettingsViewModel: CGMManagerViewModel
     let servicesViewModel: ServicesViewModel
     let therapySettings: () -> TherapySettings
-    let sensitivityOverridesEnabled: Bool
-    let isOnboardingComplete: Bool
+    var isOnboardingComplete: Bool
     let therapySettingsViewModelDelegate: TherapySettingsViewModelDelegate?
+    let presetHistory: TemporaryScheduleOverrideHistory
 
-    @Published var isClosedLoopAllowed: Bool
-
+    private(set) var automaticDosingEnabled: Bool {
+        get {
+            delegate?.automaticDosingEnabled ?? closedLoopPreference
+        }
+        set {
+            delegate?.automaticDosingEnabled = newValue
+        }
+    }
+    
+    private(set) var lastLoopCompletion: Date?
+    private(set) var mostRecentGlucoseDataDate: Date?
+    private(set) var mostRecentPumpDataDate: Date?
+    
     var closedLoopDescriptiveText: String? {
-        return delegate?.closedLoopDescriptiveText
+        delegate?.closedLoopDescriptiveText
     }
 
-
-    @Published var automaticDosingStrategy: AutomaticDosingStrategy {
+    var automaticDosingStrategy: AutomaticDosingStrategy {
         didSet {
             delegate?.dosingStrategyChanged(automaticDosingStrategy)
         }
     }
 
-    @Published var closedLoopPreference: Bool {
+    var closedLoopPreference: Bool {
        didSet {
            delegate?.dosingEnabledChanged(closedLoopPreference)
        }
     }
+    
+    private(set) var deviceManager: DeviceDataManager?
+    
+    @MainActor
+    var deviceIssue: Bool {
+        deviceManager?.cgmManager == nil || deviceManager?.cgmManager?.isInoperable == true || deviceManager?.cgmManager?.inSignalLoss == true || deviceManager?.pumpManager == nil || deviceManager?.pumpManager?.isInoperable == true || deviceManager?.pumpManager?.inSignalLoss == true || deviceManager?.hasBluetoothIssue != false
+    }
 
-    @Published var podCommunicationIntervalEnabled: Bool {
+    var podCommunicationIntervalEnabled: Bool {
         didSet {
             delegate?.podCommunicationIntervalEnabledChanged(podCommunicationIntervalEnabled)
         }
     }
 
-    @Published var podCommunicationIntervalMinutes: Double {
+    var podCommunicationIntervalMinutes: Double {
         didSet {
             delegate?.podCommunicationIntervalChanged(TimeInterval(minutes: podCommunicationIntervalMinutes))
         }
     }
 
-    @Published var suppressPodCommunicationInBackground: Bool {
+    var suppressPodCommunicationInBackground: Bool {
         didSet {
             delegate?.suppressPodCommunicationInBackgroundChanged(suppressPodCommunicationInBackground)
         }
@@ -122,18 +143,42 @@ public class SettingsViewModel: ObservableObject {
     let maximumPodCommunicationIntervalMinutes: Double = LoopSettings.maximumPodCommunicationInterval.minutes
 
     /// Glucose thresholds in mg/dL, ordered urgent low < low < high < urgent high.
-    @Published var glucoseDisplayRange: GlucoseDisplayRange {
+    var glucoseDisplayRange: GlucoseDisplayRange {
         didSet {
             delegate?.glucoseDisplayRangeChanged(glucoseDisplayRange)
         }
     }
 
+    var preMealGuardrail: Guardrail<LoopQuantity>?
+
+    @ObservationIgnored weak var favoriteFoodInsightsDelegate: FavoriteFoodInsightsViewModelDelegate?
+
+    @ObservationIgnored var insulinDeliveryHistory: ((Int) async throws -> InsulinDeliveryHistory)?
+
+    @ObservationIgnored var setupHistory: (() async throws -> SetupHistory)?
+
+    @ObservationIgnored var outcomesPackageBuilder: OutcomesPackageBuilder?
+
+    @ObservationIgnored var exerciseDataSharing: ExerciseDataSharing?
+
+    @MainActor
     var showDeleteTestData: Bool {
         availableSupports.contains(where: { $0.showsDeleteTestDataUI })
     }
     
-    lazy private var cancellables = Set<AnyCancellable>()
+    var loopStatusCircleFreshness: LoopCompletionFreshness {
+        if automaticDosingEnabled {
+            let lastLoopCompletion = lastLoopCompletion ?? Date().addingTimeInterval(.minutes(16))
+            let age = abs(min(0, lastLoopCompletion.timeIntervalSinceNow))
+            return LoopCompletionFreshness(age: age)
+        } else {
+            return .fresh
+        }
+    }
+    
+    @ObservationIgnored lazy private var cancellables = Set<AnyCancellable>()
 
+    @MainActor
     public init(alertPermissionsChecker: AlertPermissionsChecker,
                 alertMuter: AlertMuter,
                 versionUpdateViewModel: VersionUpdateViewModel,
@@ -141,18 +186,21 @@ public class SettingsViewModel: ObservableObject {
                 cgmManagerSettingsViewModel: CGMManagerViewModel,
                 servicesViewModel: ServicesViewModel,
                 therapySettings: @escaping () -> TherapySettings,
-                sensitivityOverridesEnabled: Bool,
                 initialDosingEnabled: Bool,
-                isClosedLoopAllowed: Published<Bool>.Publisher,
                 automaticDosingStrategy: AutomaticDosingStrategy,
                 initialPodCommunicationIntervalEnabled: Bool,
                 initialPodCommunicationIntervalMinutes: Double,
                 initialSuppressPodCommunicationInBackground: Bool,
                 initialGlucoseDisplayRange: GlucoseDisplayRange,
+                lastLoopCompletion: Published<Date?>.Publisher,
+                mostRecentGlucoseDataDate: Published<Date?>.Publisher,
+                mostRecentPumpDataDate: Published<Date?>.Publisher,
                 availableSupports: [SupportUI],
                 isOnboardingComplete: Bool,
                 therapySettingsViewModelDelegate: TherapySettingsViewModelDelegate?,
-                delegate: SettingsViewModelDelegate?
+                presetHistory: TemporaryScheduleOverrideHistory,
+                deliveryDelegate: DeliveryDelegate?,
+                deviceManager: DeviceDataManager?,
     ) {
         self.alertPermissionsChecker = alertPermissionsChecker
         self.alertMuter = alertMuter
@@ -161,68 +209,105 @@ public class SettingsViewModel: ObservableObject {
         self.cgmManagerSettingsViewModel = cgmManagerSettingsViewModel
         self.servicesViewModel = servicesViewModel
         self.therapySettings = therapySettings
-        self.sensitivityOverridesEnabled = sensitivityOverridesEnabled
         self.closedLoopPreference = initialDosingEnabled
-        self.isClosedLoopAllowed = false
         self.automaticDosingStrategy = automaticDosingStrategy
         self.podCommunicationIntervalEnabled = initialPodCommunicationIntervalEnabled
         self.podCommunicationIntervalMinutes = initialPodCommunicationIntervalMinutes
         self.suppressPodCommunicationInBackground = initialSuppressPodCommunicationInBackground
         self.glucoseDisplayRange = initialGlucoseDisplayRange
+        self.lastLoopCompletion = nil
+        self.mostRecentGlucoseDataDate = nil
+        self.mostRecentPumpDataDate = nil
         self.availableSupports = availableSupports
         self.isOnboardingComplete = isOnboardingComplete
         self.therapySettingsViewModelDelegate = therapySettingsViewModelDelegate
-        self.delegate = delegate
+        self.presetHistory = presetHistory
+        self.deliveryDelegate = deliveryDelegate
+        self.deviceManager = deviceManager
 
         // This strangeness ensures the composed ViewModels' (ObservableObjects') changes get reported to this ViewModel (ObservableObject)
-        alertPermissionsChecker.objectWillChange.sink { [weak self] in
-            self?.objectWillChange.send()
-        }
-        .store(in: &cancellables)
-        alertMuter.objectWillChange.sink { [weak self] in
-            self?.objectWillChange.send()
-        }
-        .store(in: &cancellables)
-        pumpManagerSettingsViewModel.objectWillChange.sink { [weak self] in
-            self?.objectWillChange.send()
-        }
-        .store(in: &cancellables)
-        cgmManagerSettingsViewModel.objectWillChange.sink { [weak self] in
-            self?.objectWillChange.send()
-        }
-        .store(in: &cancellables)
-        
-        isClosedLoopAllowed
-            .assign(to: \.isClosedLoopAllowed, on: self)
+        lastLoopCompletion
+            .assign(to: \.lastLoopCompletion, on: self)
             .store(in: &cancellables)
+        mostRecentGlucoseDataDate
+            .assign(to: \.mostRecentGlucoseDataDate, on: self)
+            .store(in: &cancellables)
+        mostRecentPumpDataDate
+            .assign(to: \.mostRecentPumpDataDate, on: self)
+            .store(in: &cancellables)
+    }
+
+    @MainActor func deleteAllTestingData() {
+        Task {
+            try? await deviceManager?.deleteTestingPumpData()
+
+            try? await deviceManager?.deleteTestingCGMData()
+
+            try? await deviceManager?.deleteTestingCarbData()
+
+            try? await deviceManager?.deleteTestingAlertData()
+        }
     }
 }
 
 // For previews only
+@MainActor
 extension SettingsViewModel {
-    fileprivate class FakeClosedLoopAllowedPublisher {
-        @Published var mockIsClosedLoopAllowed: Bool = false
+    fileprivate class FakeLastLoopCompletionPublisher {
+        @Published var mockLastLoopCompletion: Date? = nil
+    }
+    
+    fileprivate class FakeSettingsProvider: SettingsProvider {
+        let settings = StoredSettings()
+        var dosingEnabled: Bool { settings.dosingEnabled }
+        
+        func getBasalHistory(startDate: Date, endDate: Date) async throws -> [AbsoluteScheduleValue<Double>] {
+            []
+        }
+        
+        func getCarbRatioHistory(startDate: Date, endDate: Date) async throws -> [AbsoluteScheduleValue<Double>] {
+            []
+        }
+        
+        func getInsulinSensitivityHistory(startDate: Date, endDate: Date) async throws -> [AbsoluteScheduleValue<LoopQuantity>] {
+            []
+        }
+        
+        func getTargetRangeHistory(startDate: Date, endDate: Date) async throws -> [AbsoluteScheduleValue<ClosedRange<LoopQuantity>>] {
+            []
+        }
+        
+        func getDosingLimits(at date: Date) async throws -> DosingLimits {
+            DosingLimits()
+        }
+        
+        func executeSettingsQuery(fromQueryAnchor queryAnchor: SettingsStore.QueryAnchor?, limit: Int, completion: @escaping (SettingsStore.SettingsQueryResult) -> Void) {}
+        
+        
     }
 
     static var preview: SettingsViewModel {
         return SettingsViewModel(alertPermissionsChecker: AlertPermissionsChecker(),
                                  alertMuter: AlertMuter(),
-                                 versionUpdateViewModel: VersionUpdateViewModel(supportManager: nil, guidanceColors: GuidanceColors()),
+                                 versionUpdateViewModel: VersionUpdateViewModel(supportManager: nil, guidanceColors: .default),
                                  pumpManagerSettingsViewModel: DeviceViewModel<PumpManagerDescriptor>(),
                                  cgmManagerSettingsViewModel: DeviceViewModel<CGMManagerDescriptor>(),
-                                 servicesViewModel: ServicesViewModel.preview,
-                                 therapySettings: { TherapySettings() },
-                                 sensitivityOverridesEnabled: false,
+                                 servicesViewModel: ServicesViewModel.preview,                                 therapySettings: { TherapySettings() },
                                  initialDosingEnabled: true,
-                                 isClosedLoopAllowed: FakeClosedLoopAllowedPublisher().$mockIsClosedLoopAllowed,
                                  automaticDosingStrategy: .automaticBolus,
                                  initialPodCommunicationIntervalEnabled: false,
                                  initialPodCommunicationIntervalMinutes: LoopSettings.defaultPodCommunicationInterval.minutes,
                                  initialSuppressPodCommunicationInBackground: false,
                                  initialGlucoseDisplayRange: GlucoseDisplayRange(),
+                                 lastLoopCompletion: FakeLastLoopCompletionPublisher().$mockLastLoopCompletion,
+                                 mostRecentGlucoseDataDate: FakeLastLoopCompletionPublisher().$mockLastLoopCompletion,
+                                 mostRecentPumpDataDate: FakeLastLoopCompletionPublisher().$mockLastLoopCompletion,
                                  availableSupports: [],
                                  isOnboardingComplete: false,
                                  therapySettingsViewModelDelegate: nil,
-                                 delegate: nil)
+                                 presetHistory: TemporaryScheduleOverrideHistory(),
+                                 deliveryDelegate: nil,
+                                 deviceManager: nil
+        )
     }
 }

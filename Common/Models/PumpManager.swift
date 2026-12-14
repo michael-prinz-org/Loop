@@ -12,13 +12,19 @@ import MockKit
 import MockKitUI
 
 let staticPumpManagersByIdentifier: [String: PumpManagerUI.Type] = [
-    MockPumpManager.pluginIdentifier : MockPumpManager.self
+    MockPumpManager.managerIdentifier : MockPumpManager.self
 ]
 
 var availableStaticPumpManagers: [PumpManagerDescriptor] {
     if FeatureFlags.allowSimulators {
         return [
-            PumpManagerDescriptor(identifier: MockPumpManager.pluginIdentifier, localizedTitle: MockPumpManager.localizedTitle)
+            PumpManagerDescriptor(
+                identifier: MockPumpManager.managerIdentifier,
+                localizedTitle: MockPumpManager.localizedTitle,
+                subtitle: NSLocalizedString("For testing; delivers no insulin", comment: "Picker subtitle for the pump simulator"),
+                manufacturer: "Simulator",
+                image: MockPumpManager.pickerImage
+            )
         ]
     } else {
         return []

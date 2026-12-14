@@ -28,6 +28,10 @@ extension UIColor {
 
     static let overrideColor = UIColor(named: "workout")!
 
+    static let presets = UIColor(named: "presets")!
+
+    static let darkPresets = UIColor(named: "presets-dark")!
+
     static let wakeUpCountColor = UIColor(red: 164 / 255, green: 119 / 255, blue: 245 / 255, alpha: 1)
 
     // Equivalent to workoutColor with alpha 0.14 on a black background
@@ -44,7 +48,9 @@ extension UIColor {
     static let chartPlatter = HIGWhiteColorDark()
    
     static let agingColor = UIColor(named: "warning") ?? HIGYellowColor()
-    
+
+    static let fresh = UIColor(named: "fresh") ?? .purple
+
     static let staleColor = HIGRedColor()
     
     // MARK: - HIG colors

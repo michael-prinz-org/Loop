@@ -29,10 +29,16 @@ class StatusWidgetTimelineProvider: TimelineProvider {
         store: cacheStore,
         expireAfter: localCacheDuration)
 
-    lazy var glucoseStore = GlucoseStore(
-        cacheStore: cacheStore,
-        provenanceIdentifier: HKSource.default().bundleIdentifier
-    )
+    var glucoseStore: GlucoseStore!
+
+    init() {
+        Task {
+            glucoseStore = await GlucoseStore(
+                cacheStore: cacheStore,
+                provenanceIdentifier: HKSource.default().bundleIdentifier
+            )
+        }
+    }
 
     func placeholder(in context: Context) -> StatusWidgetTimelimeEntry {
         log.default("%{public}@: context=%{public}@", #function, String(describing: context))
@@ -41,7 +47,7 @@ class StatusWidgetTimelineProvider: TimelineProvider {
     }
 
     private static func emptyEntry() -> StatusWidgetTimelimeEntry {
-        StatusWidgetTimelimeEntry(date: Date(), contextUpdatedAt: Date(), lastLoopCompleted: nil, closeLoop: true, currentGlucose: nil, glucoseFetchedAt: Date(), delta: nil, unit: .milligramsPerDeciliter, sensor: nil, pumpHighlight: nil, netBasal: nil, eventualGlucose: nil, preMealPresetAllowed: true, preMealPresetActive: false, customPresetActive: false)
+        StatusWidgetTimelimeEntry(date: Date(), contextUpdatedAt: Date(), lastLoopCompleted: nil, mostRecentGlucoseDataDate: nil, mostRecentPumpDataDate: nil, closeLoop: true, currentGlucose: nil, glucoseFetchedAt: Date(), delta: nil, unit: .milligramsPerDeciliter, sensor: nil, pumpHighlight: nil, netBasal: nil, eventualGlucose: nil, preMealPresetAllowed: true, preMealPresetActive: false, customPresetActive: false)
     }
 
     func getSnapshot(in context: Context, completion: @escaping (StatusWidgetTimelimeEntry) -> ()) {
@@ -93,34 +99,33 @@ class StatusWidgetTimelineProvider: TimelineProvider {
     }
     
     func update(completion: @escaping (StatusWidgetTimelimeEntry) -> Void) {
-        let group = DispatchGroup()
-
-        var glucose: [StoredGlucoseSample] = []
 
         let startDate = Date(timeIntervalSinceNow: -LoopCoreConstants.inputDataRecencyInterval)
 
-        group.enter()
-        glucoseStore.getGlucoseSamples(start: startDate) { (result) in
-            switch result {
-            case .failure:
-                self.log.error("Failed to fetch glucose after %{public}@", String(describing: startDate))
-                glucose = []
-            case .success(let samples):
-                self.log.default("Fetched glucose: last = %{public}@, %{public}@", String(describing: samples.last?.startDate), String(describing: samples.last?.quantity))
-                glucose = samples
+        Task {
+
+            var glucose: [StoredGlucoseSample] = []
+
+            // glucoseStore is async-initialized; guard prevents a force-unwrap crash
+            // when WidgetKit calls update before the init Task completes.
+            if let gs = self.glucoseStore {
+                do {
+                    glucose = try await gs.getGlucoseSamples(start: startDate)
+                    self.log.default("Fetched glucose: last = %{public}@, %{public}@", String(describing: glucose.last?.startDate), String(describing: glucose.last?.quantity))
+                } catch {
+                    self.log.error("Failed to fetch glucose after %{public}@", String(describing: startDate))
+                }
+            } else {
+                self.log.error("glucoseStore not yet initialized; skipping glucose fetch")
             }
-            group.leave()
-        }
-        group.wait()
 
-        let finalGlucose = glucose
+            let finalGlucose = glucose
 
-        Task { @MainActor in
             // WidgetKit waits for the completion, so it must be called on every path.
             guard let defaults = self.defaults,
                   let context = defaults.statusExtensionContext,
                   let contextUpdatedAt = context.createdAt,
-                  let unit = await healthStore.cachedPreferredUnits(for: .bloodGlucose) ?? context.predictedGlucose?.unit
+                  let unit = await healthStore.cachedPreferredUnits(for: .bloodGlucose).map({ LoopUnit(from: $0) }) ?? context.predictedGlucose?.unit
             else {
                 self.log.error("Status context or glucose unit unavailable")
                 completion(Self.emptyEntry())
@@ -144,7 +149,7 @@ class StatusWidgetTimelineProvider: TimelineProvider {
                 previousGlucose = finalGlucose[finalGlucose.count - 2]
             }
 
-            var delta: HKQuantity?
+            var delta: LoopQuantity?
 
             // Making sure that previous glucose is within 6 mins of last glucose to avoid large deltas on sensor changes, missed readings, etc.
             if let prevGlucose = previousGlucose,
@@ -152,7 +157,7 @@ class StatusWidgetTimelineProvider: TimelineProvider {
                currGlucose.startDate.timeIntervalSince(prevGlucose.startDate).minutes < 6
             {
                 let deltaMGDL = currGlucose.quantity.doubleValue(for: .milligramsPerDeciliter) - prevGlucose.quantity.doubleValue(for: .milligramsPerDeciliter)
-                delta = HKQuantity(unit: .milligramsPerDeciliter, doubleValue: deltaMGDL)
+                delta = LoopQuantity(unit: .milligramsPerDeciliter, doubleValue: deltaMGDL)
             }
 
             let predictedGlucose = context.predictedGlucose?.samples
@@ -165,6 +170,8 @@ class StatusWidgetTimelineProvider: TimelineProvider {
                 date: updateDate,
                 contextUpdatedAt: contextUpdatedAt,
                 lastLoopCompleted: lastCompleted,
+                mostRecentGlucoseDataDate: context.mostRecentGlucoseDataDate,
+                mostRecentPumpDataDate: context.mostRecentPumpDataDate,
                 closeLoop: closeLoop,
                 currentGlucose: currentGlucose,
                 glucoseFetchedAt: updateDate,

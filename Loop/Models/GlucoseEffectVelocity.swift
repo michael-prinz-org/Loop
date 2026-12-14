@@ -5,14 +5,13 @@
 //  Copyright © 2017 LoopKit Authors. All rights reserved.
 //
 
-import HealthKit
 import LoopKit
 
 
-extension GlucoseEffectVelocity: RawRepresentable {
+extension GlucoseEffectVelocity: @retroactive RawRepresentable {
     public typealias RawValue = [String: Any]
 
-    static let unit = HKUnit.milligramsPerDeciliter.unitDivided(by: .minute())
+    static let unit = LoopUnit.milligramsPerDeciliterPerMinute
 
     public init?(rawValue: RawValue) {
         guard let startDate = rawValue["startDate"] as? Date,
@@ -24,7 +23,7 @@ extension GlucoseEffectVelocity: RawRepresentable {
         self.init(
             startDate: startDate,
             endDate: rawValue["endDate"] as? Date ?? startDate,
-            quantity: HKQuantity(unit: type(of: self).unit, doubleValue: doubleValue)
+            quantity: LoopQuantity(unit: type(of: self).unit, doubleValue: doubleValue)
         )
     }
 

@@ -5,15 +5,21 @@
 //  Copyright © 2018 LoopKit Authors. All rights reserved.
 //
 
-import HealthKit
 import LoopKit
 
+extension SampleValue {
+    /// A glucose value entered by hand, such as a fingerstick or calibration.
+    var isManualGlucose: Bool {
+        guard let sample = self as? GlucoseSampleValue else { return false }
+        return sample.wasUserEntered && !sample.isDisplayOnly
+    }
+}
 
 extension Collection where Element == SampleValue {
     /// O(n)
-    var quantityRange: ClosedRange<HKQuantity>? {
-        var lowest: HKQuantity?
-        var highest: HKQuantity?
+    var quantityRange: ClosedRange<LoopQuantity>? {
+        var lowest: LoopQuantity?
+        var highest: LoopQuantity?
 
         for sample in self {
             if let l = lowest {

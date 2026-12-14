@@ -9,49 +9,46 @@ import UIKit
 import LoopKit
 
 final class SceneDelegate: UIResponder, UIWindowSceneDelegate, WindowProvider {
+
     var window: UIWindow?
 
     private let log = DiagnosticLog(category: "SceneDelegate")
 
-    /// The app manager lives on the app delegate because it also serves app-level callbacks
-    /// (remote notifications, protected data availability).
     private var loopAppManager: LoopAppManager? {
         (UIApplication.shared.delegate as? AppDelegate)?.loopAppManager
     }
 
-    // MARK: - UIWindowSceneDelegate - Life Cycle
+    // MARK: - UIWindowSceneDelegate - Connection
 
     func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options connectionOptions: UIScene.ConnectionOptions) {
         log.default(#function)
 
-        guard let windowScene = scene as? UIWindowScene else { return }
 
-        // When the scene is configured with a storyboard, UIKit creates the window and its
-        // root view controller and assigns them here. Create one defensively otherwise.
-        if window == nil {
-            let window = UIWindow(windowScene: windowScene)
-            self.window = window
-            window.makeKeyAndVisible()
+        guard let appDelegate = UIApplication.shared.delegate as? AppDelegate else {
+            return
+        }
+        let loopAppManager = appDelegate.loopAppManager
+
+        guard loopAppManager.isInInitialState else {
+            return
         }
 
-        guard let loopAppManager else { return }
+        window?.addGestureRecognizer(TouchCountingGestureRecognizer { [weak loopAppManager] in
+            loopAppManager?.didReceiveTouch()
+        })
 
-        let launchOptions = (UIApplication.shared.delegate as? AppDelegate)?.launchOptions
-        if loopAppManager.isInInitialState {
-            loopAppManager.initialize(windowProvider: self, launchOptions: launchOptions)
-        }
-        if loopAppManager.isLaunchPending {
-            loopAppManager.launch()
-        }
+        loopAppManager.initialize(windowProvider: self, launchOptions: appDelegate.launchOptions)
+        loopAppManager.launch()
 
         if let url = connectionOptions.urlContexts.first?.url {
             _ = loopAppManager.handle(url)
         }
-
         for userActivity in connectionOptions.userActivities {
-            restore(userActivity, with: loopAppManager)
+            _ = loopAppManager.userActivity(userActivity, restorationHandler: { _ in })
         }
     }
+
+    // MARK: - UIWindowSceneDelegate - Life Cycle
 
     func sceneDidBecomeActive(_ scene: UIScene) {
         log.default(#function)
@@ -59,14 +56,19 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate, WindowProvider {
         loopAppManager?.didBecomeActive()
     }
 
+    func sceneWillResignActive(_ scene: UIScene) {
+        log.default(#function)
+    }
+
     func sceneWillEnterForeground(_ scene: UIScene) {
         log.default(#function)
 
-        loopAppManager?.askUserToConfirmLoopReset()
-    }
+        loopAppManager?.willEnterForeground()
 
-    func sceneWillResignActive(_ scene: UIScene) {
-        log.default(#function)
+        guard let loopAppManager, loopAppManager.isLaunchComplete else {
+            return
+        }
+        loopAppManager.askUserToConfirmLoopReset()
     }
 
     func sceneDidEnterBackground(_ scene: UIScene) {
@@ -78,7 +80,9 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate, WindowProvider {
     // MARK: - UIWindowSceneDelegate - Deeplinking
 
     func scene(_ scene: UIScene, openURLContexts URLContexts: Set<UIOpenURLContext>) {
-        guard let url = URLContexts.first?.url else { return }
+        guard let url = URLContexts.first?.url else {
+            return
+        }
         _ = loopAppManager?.handle(url)
     }
 
@@ -87,17 +91,31 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate, WindowProvider {
     func scene(_ scene: UIScene, continue userActivity: NSUserActivity) {
         log.default(#function)
 
-        guard let loopAppManager else { return }
-        restore(userActivity, with: loopAppManager)
+        _ = loopAppManager?.userActivity(userActivity, restorationHandler: { _ in })
+    }
+}
+
+/// Counts each touch sequence without taking part in gesture recognition.
+private final class TouchCountingGestureRecognizer: UIGestureRecognizer {
+
+    private let onTouch: () -> Void
+
+    init(onTouch: @escaping () -> Void) {
+        self.onTouch = onTouch
+        super.init(target: nil, action: nil)
+        cancelsTouchesInView = false
+        delaysTouchesBegan = false
+        delaysTouchesEnded = false
     }
 
-    // MARK: - Private
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        if state == .possible {
+            onTouch()
+        }
+        state = .failed
+    }
 
-    private func restore(_ userActivity: NSUserActivity, with loopAppManager: LoopAppManager) {
-        // Mirror UIKit's legacy behavior of invoking `restoreUserActivityState` on each
-        // object the app manager hands back through the restoration handler.
-        _ = loopAppManager.userActivity(userActivity, restorationHandler: { objects in
-            objects?.forEach { $0.restoreUserActivityState(userActivity) }
-        })
+    override func canPrevent(_ preventedGestureRecognizer: UIGestureRecognizer) -> Bool {
+        false
     }
 }

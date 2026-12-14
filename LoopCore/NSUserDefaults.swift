@@ -8,8 +8,6 @@
 
 import Foundation
 import LoopKit
-import HealthKit
-
 
 extension UserDefaults {
 
@@ -31,6 +29,7 @@ extension UserDefaults {
         case glucoseLow = "com.loopkit.Loop.glucoseLow"
         case glucoseHigh = "com.loopkit.Loop.glucoseHigh"
         case glucoseUrgentHigh = "com.loopkit.Loop.glucoseUrgentHigh"
+        case defaultEnvironment = "org.tidepool.TidepoolKit.DefaultEnvironment"
     }
 
     public static let appGroup = UserDefaults(suiteName: Bundle.main.appGroupSuiteName)
@@ -85,18 +84,6 @@ extension UserDefaults {
         }
     }
 
-    public var overrideHistory: TemporaryScheduleOverrideHistory? {
-        get {
-            if let rawValue = object(forKey: Key.overrideHistory.rawValue) as? TemporaryScheduleOverrideHistory.RawValue {
-                return TemporaryScheduleOverrideHistory(rawValue: rawValue)
-            } else {
-                return nil
-            }
-        }
-        set {
-            set(newValue?.rawValue, forKey: Key.overrideHistory.rawValue)
-        }
-    }
     
     public var lastBedtimeQuery: Date? {
         get {
@@ -194,6 +181,15 @@ extension UserDefaults {
             } catch {
                 assertionFailure("Unable to encode MissedMealNotification")
             }
+        }
+    }
+
+    public var defaultEnvironment: Data? {
+        get {
+            data(forKey: Key.defaultEnvironment.rawValue)
+        }
+        set {
+            setValue(newValue, forKey: Key.defaultEnvironment.rawValue)
         }
     }
 

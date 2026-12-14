@@ -61,13 +61,12 @@ struct ChartView: View {
 
     /// The tier of a value in the activity's display unit.
     private static func tier(glucoseDisplayRange: GlucoseDisplayRange, isMmol: Bool) -> (Double) -> GlucoseDisplayTier {
-        let unit: HKUnit = isMmol ? .millimolesPerLiter : .milligramsPerDeciliter
-        return { glucoseDisplayRange.tier(for: HKQuantity(unit: unit, doubleValue: $0)) }
+        let unit: LoopUnit = isMmol ? .millimolesPerLiter : .milligramsPerDeciliter
+        return { glucoseDisplayRange.tier(for: LoopQuantity(unit: unit, doubleValue: $0)) }
     }
 
     var body: some View {
-        ZStack(alignment: Alignment(horizontal: .trailing, vertical: .top)){
-            Chart {
+        Chart {
                 if let preset = self.preset, (preset.minValue > 0 || preset.maxValue > 0), hasPrediction, preset.endDate > Date.now.addingTimeInterval(.hours(-6)) {
                     let (presetMin, presetMax) = adjustedRange(min: preset.minValue, max: preset.maxValue)
                     RectangleMark(
@@ -80,7 +79,7 @@ struct ChartView: View {
                     .opacity(0.6)
                 }
 
-                ForEach(glucoseRanges) { item in
+                ForEach(glucoseRanges, id: \.self) { item in
                     let (rangeMin, rangeMax) = adjustedRange(min: item.minValue, max: item.maxValue)
                     RectangleMark(
                         xStart: .value("Start", item.startDate),
@@ -112,9 +111,24 @@ struct ChartView: View {
                     }
                 }
             }
-            .chartPlotStyle { plotContent in
-                plotContent.background(.cyan.opacity(0.15))
-            }
+        .chartPlotStyle { plotContent in
+            plotContent
+                .background(.cyan.opacity(0.15))
+                .overlay(alignment: .topTrailing) {
+                    if let preset = self.preset, preset.endDate > Date.now {
+                        Group {
+                            if let symbolName = preset.iconSystemSymbolName {
+                                Text(Image(systemName: symbolName)) + Text(" ") + Text(preset.title)
+                            } else {
+                                Text(preset.title)
+                            }
+                        }
+                        .font(.footnote)
+                        .padding(.trailing, 4)
+                        .padding(.top, 2)
+                    }
+                }
+        }
             .chartLegend(.hidden)
             .chartYScale(domain: [yAxisMarks.first ?? 0, yAxisMarks.last ?? 0])
             .chartYAxis {
@@ -127,20 +141,12 @@ struct ChartView: View {
                         .foregroundStyle(Color.primary)
                 }
             }
-            .chartXAxis {
-                AxisMarks(position: .automatic, values: .stride(by: .hour)) { _ in
-                    AxisValueLabel(format: .dateTime.hour(.twoDigits(amPM: .narrow)), anchor: .top)
-                        .foregroundStyle(Color.primary)
-                    AxisGridLine(stroke: .init(lineWidth: 0.1, dash: [2, 3]))
-                        .foregroundStyle(Color.primary)
-                }
-            }
-
-            if let preset = self.preset, preset.endDate > Date.now {
-                Text(preset.title)
-                    .font(.footnote)
-                    .padding(.trailing, 5)
-                    .padding(.top, 2)
+        .chartXAxis {
+            AxisMarks(position: .automatic, values: .stride(by: .hour)) { _ in
+                AxisValueLabel(format: .dateTime.hour(.twoDigits(amPM: .narrow)), anchor: .top)
+                    .foregroundStyle(Color.primary)
+                AxisGridLine(stroke: .init(lineWidth: 0.1, dash: [2, 3]))
+                    .foregroundStyle(Color.primary)
             }
         }
     }

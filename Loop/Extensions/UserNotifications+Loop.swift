@@ -9,30 +9,29 @@
 import UserNotifications
 
 extension UNUserNotificationCenter {
-    func generateDiagnosticReport(_ completion: @escaping (_ report: String) -> Void) {
-        getNotificationSettings() { notificationSettings in
-            let report: [String] = [
-                "## NotificationSettings",
-                "",
-                "* authorizationStatus: \(String(describing: notificationSettings.authorizationStatus))",
-                "* soundSetting: \(String(describing: notificationSettings.soundSetting))",
-                "* badgeSetting: \(String(describing: notificationSettings.badgeSetting))",
-                "* alertSetting: \(String(describing: notificationSettings.alertSetting))",
-                "* notificationCenterSetting: \(String(describing: notificationSettings.notificationCenterSetting))",
-                "* lockScreenSetting: \(String(describing: notificationSettings.lockScreenSetting))",
-                "* carPlaySetting: \(String(describing: notificationSettings.carPlaySetting))",
-                "* alertStyle: \(String(describing: notificationSettings.alertStyle))",
-                "* showPreviewsSetting: \(String(describing: notificationSettings.showPreviewsSetting))",
-                "* criticalAlertSetting: \(String(describing: notificationSettings.criticalAlertSetting))",
-                "* providesAppNotificationSettings: \(String(describing: notificationSettings.providesAppNotificationSettings))",
-                "* announcementSetting: \(String(describing: notificationSettings.announcementSetting))",
-            ]
-            completion(report.joined(separator: "\n"))
-        }
+    func generateDiagnosticReport() async -> String {
+        let notificationSettings = await notificationSettings()
+        let report: [String] = [
+            "## NotificationSettings",
+            "",
+            "* authorizationStatus: \(String(describing: notificationSettings.authorizationStatus))",
+            "* soundSetting: \(String(describing: notificationSettings.soundSetting))",
+            "* badgeSetting: \(String(describing: notificationSettings.badgeSetting))",
+            "* alertSetting: \(String(describing: notificationSettings.alertSetting))",
+            "* notificationCenterSetting: \(String(describing: notificationSettings.notificationCenterSetting))",
+            "* lockScreenSetting: \(String(describing: notificationSettings.lockScreenSetting))",
+            "* carPlaySetting: \(String(describing: notificationSettings.carPlaySetting))",
+            "* alertStyle: \(String(describing: notificationSettings.alertStyle))",
+            "* showPreviewsSetting: \(String(describing: notificationSettings.showPreviewsSetting))",
+            "* criticalAlertSetting: \(String(describing: notificationSettings.criticalAlertSetting))",
+            "* providesAppNotificationSettings: \(String(describing: notificationSettings.providesAppNotificationSettings))",
+            "* announcementSetting: \(String(describing: notificationSettings.announcementSetting))",
+        ]
+        return report.joined(separator: "\n")
     }
 }
 
-extension UNAuthorizationStatus: CustomStringConvertible {
+extension UNAuthorizationStatus: @retroactive CustomStringConvertible {
     public var description: String {
         switch self {
         case .notDetermined:
@@ -51,7 +50,7 @@ extension UNAuthorizationStatus: CustomStringConvertible {
     }
 }
 
-extension UNShowPreviewsSetting: CustomStringConvertible {
+extension UNShowPreviewsSetting: @retroactive CustomStringConvertible {
     public var description: String {
         switch self {
         case .always:
@@ -66,7 +65,7 @@ extension UNShowPreviewsSetting: CustomStringConvertible {
     }
 }
 
-extension UNNotificationSetting: CustomStringConvertible {
+extension UNNotificationSetting: @retroactive CustomStringConvertible {
     public var description: String {
         switch self {
         case .notSupported:
@@ -81,7 +80,7 @@ extension UNNotificationSetting: CustomStringConvertible {
     }
 }
 
-extension UNAlertStyle: CustomStringConvertible {
+extension UNAlertStyle: @retroactive CustomStringConvertible {
     public var description: String {
         switch self {
         case .none:

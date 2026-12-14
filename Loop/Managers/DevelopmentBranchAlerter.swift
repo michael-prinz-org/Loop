@@ -9,8 +9,8 @@ import UIKit
 
 enum DevelopmentBranchAlerter {
 
-    // The LoopWorkspace superproject branch this warning applies to.
-    private static let developmentBranchName = "dev"
+    // The LoopWorkspace superproject branches this warning applies to.
+    private static let developmentBranchNames: Set<String> = ["dev", "next-dev"]
 
     private static let switchToMainURL = URL(string: "https://loopkit.github.io/loopdocs/faqs/loop-faqs/#how-do-i-return-to-the-released-version")!
 
@@ -24,7 +24,8 @@ enum DevelopmentBranchAlerter {
             return
         }
 
-        guard BuildDetails.default.workspaceGitBranch == developmentBranchName else {
+        guard let branch = BuildDetails.default.workspaceGitBranch,
+              developmentBranchNames.contains(branch) else {
             return
         }
 
@@ -35,7 +36,7 @@ enum DevelopmentBranchAlerter {
 
         let alert = UIAlertController(
             title: NSLocalizedString("Warning", comment: "Title of the warning shown at launch on development builds"),
-            message: NSLocalizedString("This is the development version of Loop, built from the dev branch. Any updates on this branch may contain new, untested features, and may be unsafe. If you are not a tester, please do not use this branch, and switch to main.", comment: "Body of the warning shown at launch on development builds"),
+            message: NSLocalizedString("This is the development version of Loop. Any updates on this branch may contain new, untested features, and may be unsafe. If you are not a tester, please switch to main.", comment: "Body of the warning shown at launch on development builds"),
             preferredStyle: .alert
         )
 

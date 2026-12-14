@@ -7,7 +7,7 @@
 //
 
 import Foundation
-import HealthKit
+import LoopAlgorithm
 import LoopCore
 import LoopKit
 
@@ -52,7 +52,7 @@ struct InsulinEffectMonitorInput {
     var readings: [Reading]
     var counteraction: [Rate]
     var discrepancies: [Change]
-    /// Pump units
+    /// U
     var insulinOnBoard: Double?
     /// g
     var carbsOnBoard: Double?
@@ -60,7 +60,6 @@ struct InsulinEffectMonitorInput {
     var insulinSensitivity: Double?
     /// g/U
     var carbRatio: Double?
-    var unitsPerPumpUnit: Double = 1
 }
 
 struct InsulinEffectAssessment: Equatable {
@@ -114,10 +113,9 @@ enum InsulinEffectMonitor {
         guard settings.isEnabled,
               let latest = input.readings.last,
               input.now.timeIntervalSince(latest.date) <= maximumReadingAge,
-              let pumpInsulinOnBoard = input.insulinOnBoard else {
+              let insulinOnBoard = input.insulinOnBoard else {
             return .unknown(at: input.now)
         }
-        let insulinOnBoard = pumpInsulinOnBoard * input.unitsPerPumpUnit
         let recent = input.readings.filter { $0.date > latest.date.addingTimeInterval(-trendWindow) }
         guard recent.count >= minimumTrendReadings else {
             return .unknown(at: input.now)
@@ -231,36 +229,31 @@ enum InsulinEffectMonitor {
 }
 
 extension InsulinEffectMonitorInput {
-    /// Call on the loop's data queue: the state must not be used outside it. Readings are added separately.
-    init(now: Date, state: LoopState, insulinSensitivity: InsulinSensitivitySchedule?, carbRatio: CarbRatioSchedule?, unitsPerPumpUnit: Double) {
-        let mgdl = HKUnit.milligramsPerDeciliter
-        let mgdlPerMinute = mgdl.unitDivided(by: .minute())
+    /// From the last loop cycle's algorithm input and output; readings are added separately.
+    init(now: Date, input: StoredDataAlgorithmInput, output: AlgorithmOutput<StoredCarbEntry>) {
         let start = now.addingTimeInterval(-InsulinEffectMonitor.lookback)
         self.init(
             now: now,
             readings: [],
-            counteraction: state.insulinCounteractionEffects
+            counteraction: output.effects.insulinCounteraction
                 .filter { $0.endDate >= start }
-                .map { Rate(start: $0.startDate, end: $0.endDate, rate: $0.quantity.doubleValue(for: mgdlPerMinute)) },
-            discrepancies: (state.retrospectiveGlucoseDiscrepancies ?? [])
+                .map { Rate(start: $0.startDate, end: $0.endDate, rate: $0.mgdlPerSecond * 60) },
+            discrepancies: output.effects.retrospectiveGlucoseDiscrepancies
                 .filter { $0.endDate >= start }
-                .map { Change(end: $0.endDate, change: $0.quantity.doubleValue(for: mgdl)) },
-            insulinOnBoard: state.insulinOnBoard?.value,
-            carbsOnBoard: state.carbsOnBoard?.quantity.doubleValue(for: .gram()),
-            insulinSensitivity: insulinSensitivity?.quantity(at: now).doubleValue(for: mgdl),
-            carbRatio: carbRatio?.value(at: now),
-            unitsPerPumpUnit: unitsPerPumpUnit
+                .map { Change(end: $0.endDate, change: $0.mgdl) },
+            insulinOnBoard: output.activeInsulin,
+            carbsOnBoard: output.activeCarbs,
+            insulinSensitivity: input.sensitivityMgdlPerUnit.closestPrior(to: now)?.value,
+            carbRatio: input.carbRatio.closestPrior(to: now)?.value
         )
     }
 
     /// Sensor readings of the lookback window, chronological; calibrations and manual entries are skipped.
     static func readings(from samples: [StoredGlucoseSample], now: Date) -> [Reading] {
-        let mgdl = HKUnit.milligramsPerDeciliter
-        let mgdlPerMinute = mgdl.unitDivided(by: .minute())
         let start = now.addingTimeInterval(-InsulinEffectMonitor.lookback)
         return samples
             .filter { $0.startDate >= start && !$0.isDisplayOnly && !$0.wasUserEntered }
             .sorted { $0.startDate < $1.startDate }
-            .map { Reading(date: $0.startDate, glucose: $0.quantity.doubleValue(for: mgdl), trendRate: $0.trendRate?.doubleValue(for: mgdlPerMinute)) }
+            .map { Reading(date: $0.startDate, glucose: $0.quantity.doubleValue(for: .milligramsPerDeciliter), trendRate: $0.trendRate?.doubleValue(for: .milligramsPerDeciliterPerMinute)) }
     }
 }

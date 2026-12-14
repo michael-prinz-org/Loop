@@ -6,7 +6,6 @@
 //  Copyright © 2020 LoopKit Authors. All rights reserved.
 //
 
-import HealthKit
 import LoopCore
 import LoopKit
 
@@ -33,15 +32,12 @@ public class CGMStatusHUDViewModel {
         return manualGlucoseTrendIconOverride
     }
 
-    private var glucoseValueCurrent: Bool {
-        guard let isStaleAt = isStaleAt else { return true }
-        return Date() < isStaleAt
-    }
+    var isGlucoseValueStale: Bool = false
 
     private var isManualGlucose: Bool = false
 
     private var isManualGlucoseCurrent: Bool {
-        return isManualGlucose && glucoseValueCurrent
+        return isManualGlucose && !isGlucoseValueStale
     }
 
     var manualGlucoseTrendIconOverride: UIImage?
@@ -71,58 +67,17 @@ public class CGMStatusHUDViewModel {
         }
     }
     
-    var isVisible: Bool = true {
-        didSet {
-            if oldValue != isVisible {
-                if !isVisible {
-                    stalenessTimer?.invalidate()
-                    stalenessTimer = nil
-                } else {
-                    startStalenessTimerIfNeeded()
-                }
-            }
-        }
-    }
-    
-    private var stalenessTimer: Timer?
-    
-    private var isStaleAt: Date? {
-        didSet {
-            if oldValue != isStaleAt {
-                stalenessTimer?.invalidate()
-                stalenessTimer = nil
-            }
-        }
-    }
+    var isVisible: Bool = true
 
-    private func startStalenessTimerIfNeeded() {
-        if let fireDate = isStaleAt,
-            isVisible,
-            stalenessTimer == nil
-        {
-            stalenessTimer = Timer(fire: fireDate, interval: 0, repeats: false) { (_) in
-                self.displayStaleGlucoseValue()
-                self.staleGlucoseValueHandler()
-            }
-            RunLoop.main.add(stalenessTimer!, forMode: .default)
-        }
-    }
-    
     private lazy var timeFormatter = DateFormatter(timeStyle: .short)
-    
-    var staleGlucoseValueHandler: () -> Void
-    
-    init(staleGlucoseValueHandler: @escaping () -> Void) {
-        self.staleGlucoseValueHandler = staleGlucoseValueHandler
-    }
 
     func setGlucoseQuantity(_ glucoseQuantity: Double,
                             at glucoseStartDate: Date,
-                            unit: HKUnit,
-                            staleGlucoseAge: TimeInterval,
+                            unit: LoopUnit,
                             glucoseDisplay: GlucoseDisplayable?,
                             wasUserEntered: Bool,
                             isDisplayOnly: Bool,
+                            isGlucoseValueStale: Bool,
                             glucoseDisplayRange: GlucoseDisplayRange? = nil)
     {
         var accessibilityStrings = [String]()
@@ -133,14 +88,12 @@ public class CGMStatusHUDViewModel {
 
         let time = timeFormatter.string(from: glucoseStartDate)
 
-        isStaleAt = glucoseStartDate.addingTimeInterval(staleGlucoseAge)
-
         glucoseValueTintColor = Self.glucoseValueColor(glucoseQuantity, unit: unit, rangeCategory: glucoseDisplay?.glucoseRangeCategory, displayRange: glucoseDisplayRange)
+        self.isGlucoseValueStale = isGlucoseValueStale
         
         let numberFormatter = NumberFormatter.glucoseFormatter(for: unit)
         if let valueString = numberFormatter.string(from: glucoseQuantity) {
-            if glucoseValueCurrent {
-                startStalenessTimerIfNeeded()
+            if !isGlucoseValueStale {
                 switch glucoseDisplay?.glucoseRangeCategory {
                 case .some(.belowRange):
                     glucoseValueString = LocalizedString("LOW", comment: "String displayed instead of a glucose value below the CGM range")
@@ -160,7 +113,7 @@ public class CGMStatusHUDViewModel {
         if isManualGlucoseCurrent {
             // a manual glucose value presents any status highlight icon instead of a trend icon
             setManualGlucoseTrendIconOverride()
-        } else if let trend = glucoseDisplay?.trendType, glucoseValueCurrent {
+        } else if let trend = glucoseDisplay?.trendType, !isGlucoseValueStale {
             self.trend = trend
             glucoseTrendTintColor = trend.loopTrendColor
             accessibilityStrings.append(trend.localizedDescription)
@@ -180,7 +133,7 @@ public class CGMStatusHUDViewModel {
 
     /// With a display range the value takes its tier colour, as on the Apple Watch; LOW and HIGH (outside the
     /// sensor's range) are always urgent. Without one, the CGM's range category decides, as before.
-    static func glucoseValueColor(_ glucoseQuantity: Double, unit: HKUnit, rangeCategory: GlucoseRangeCategory?, displayRange: GlucoseDisplayRange?) -> UIColor {
+    static func glucoseValueColor(_ glucoseQuantity: Double, unit: LoopUnit, rangeCategory: GlucoseRangeCategory?, displayRange: GlucoseDisplayRange?) -> UIColor {
         guard let displayRange else {
             return rangeCategory?.glucoseColor ?? .label
         }
@@ -189,7 +142,7 @@ public class CGMStatusHUDViewModel {
         case .belowRange, .aboveRange:
             return GlucoseDisplayTier.urgent.color
         default:
-            return displayRange.tier(for: HKQuantity(unit: unit, doubleValue: glucoseQuantity)).color
+            return displayRange.tier(for: LoopQuantity(unit: unit, doubleValue: glucoseQuantity)).color
         }
     }
 

@@ -12,8 +12,7 @@ import LoopKitUI
 
 public struct IntegralRetrospectiveCorrectionSelectionView: View {
     @Binding var isIntegralRetrospectiveCorrectionEnabled: Bool
-    @Binding var isDynamicISFEnabled: Bool
-
+    
     public var body: some View {
         ScrollView {
             VStack(spacing: 10) {
@@ -27,19 +26,8 @@ public struct IntegralRetrospectiveCorrectionSelectionView: View {
                     .foregroundColor(.secondary)
                 Divider()
 
-                ExclusiveExperimentToggle(
-                    title: NSLocalizedString("Enable Integral Retrospective Correction", comment: "Title for Integral Retrospective Correction toggle"),
-                    isOn: $isIntegralRetrospectiveCorrectionEnabled,
-                    otherName: ExperimentName.dynamicISF,
-                    otherIsOn: $isDynamicISFEnabled
-                )
-                .padding(.top, 20)
-
-                if isDynamicISFEnabled {
-                    Text(ExperimentName.exclusionHint(other: ExperimentName.dynamicISF))
-                        .font(.footnote)
-                        .foregroundColor(.secondary)
-                }
+                Toggle(NSLocalizedString("Enable Integral Retrospective Correction", comment: "Title for Integral Retrospective Correction toggle"), isOn: $isIntegralRetrospectiveCorrectionEnabled)
+                    .padding(.top, 20)
             }
             .padding()
         }
@@ -50,6 +38,6 @@ public struct IntegralRetrospectiveCorrectionSelectionView: View {
 
 struct IntegralRetrospectiveCorrectionSelectionView_Previews: PreviewProvider {
     static var previews: some View {
-        IntegralRetrospectiveCorrectionSelectionView(isIntegralRetrospectiveCorrectionEnabled: .constant(true), isDynamicISFEnabled: .constant(false))
+        IntegralRetrospectiveCorrectionSelectionView(isIntegralRetrospectiveCorrectionEnabled: .constant(true))
     }
 }

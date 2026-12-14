@@ -8,8 +8,10 @@
 
 import Foundation
 import HealthKit
+import LoopKit
 import SwiftCharts
 import UIKit
+import LoopCore
 
 struct ChartAxisGenerator {
     private static let yAxisStepSizeMGDLOverride: Double? = FeatureFlags.predictedGlucoseChartClampEnabled ? 40 : nil
@@ -22,7 +24,7 @@ struct ChartAxisGenerator {
     
     // This logic is copied/ported from generateYAxisValuesUsingLinearSegmentStep
     static func getYAxis(points: [Double], isMmol: Bool) -> [Double] {
-        let unit: HKUnit = isMmol ? .millimolesPerLiter : .milligramsPerDeciliter
+        let unit: LoopUnit = isMmol ? .millimolesPerLiter : .milligramsPerDeciliter
 
         let glucoseDisplayRange = [
             range.lowerBound.doubleValue(for: unit),
@@ -39,7 +41,7 @@ struct ChartAxisGenerator {
             return []
         }
         
-        let maxSegmentCount: Double = glucoseValueBelowSoftBoundsMinimum(first, unit) ? 5 : 4
+        let maxSegmentCount: Double = glucoseValueBelowSoftBoundsMinimum(first, unit.hkUnit) ? 5 : 4
         
         guard lastPar >=~ first else {fatalError("Invalid range generating axis values")}
         let multiple: Double = !isMmol ? (yAxisStepSizeMGDLOverride ?? 25) : 1

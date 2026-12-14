@@ -122,7 +122,7 @@ struct InsulinEffectDetailView: View {
 
     private func glucose(_ milligramsPerDeciliter: Double?) -> String {
         guard let value = milligramsPerDeciliter else { return "–" }
-        return displayGlucosePreference.format(HKQuantity(unit: .milligramsPerDeciliter, doubleValue: value))
+        return displayGlucosePreference.format(LoopQuantity(unit: .milligramsPerDeciliter, doubleValue: value))
     }
 
     private func rate(_ milligramsPerDeciliterPerMinute: Double?) -> String {
@@ -160,7 +160,7 @@ struct InsulinEffectMonitorSettingsView: View {
                     Self.rateLabel($0, unit: displayGlucosePreference.unit)
                 }
                 picker(NSLocalizedString("Above forecast", comment: "Insulin effect threshold label"), \.discrepancyThreshold, options: stride(from: 10, through: 100, by: 5).map { $0 }) {
-                    displayGlucosePreference.format(HKQuantity(unit: .milligramsPerDeciliter, doubleValue: $0))
+                    displayGlucosePreference.format(LoopQuantity(unit: .milligramsPerDeciliter, doubleValue: $0))
                 }
                 picker(NSLocalizedString("Minimum active insulin", comment: "Insulin effect threshold label"), \.minimumInsulinOnBoard, options: stride(from: 0.5, through: 5, by: 0.5).map { $0 }) {
                     String(format: "%.1f IU", locale: .current, $0)
@@ -189,9 +189,9 @@ struct InsulinEffectMonitorSettingsView: View {
         return ExpandableWheelPicker(title: Text(title), selection: selection, options: options, label: label)
     }
 
-    static func rateLabel(_ milligramsPerDeciliterPerMinute: Double, unit: HKUnit) -> String {
+    static func rateLabel(_ milligramsPerDeciliterPerMinute: Double, unit: LoopUnit) -> String {
         if unit == .millimolesPerLiter {
-            let value = HKQuantity(unit: .milligramsPerDeciliter, doubleValue: milligramsPerDeciliterPerMinute).doubleValue(for: .millimolesPerLiter)
+            let value = LoopQuantity(unit: .milligramsPerDeciliter, doubleValue: milligramsPerDeciliterPerMinute).doubleValue(for: .millimolesPerLiter)
             return String(format: NSLocalizedString("%.2f mmol/L/min", comment: "Glucose rate in mmol/L per minute (1: value)"), locale: .current, value)
         }
         return String(format: NSLocalizedString("%.1f mg/dL/min", comment: "Glucose rate in mg/dL per minute (1: value)"), locale: .current, milligramsPerDeciliterPerMinute)

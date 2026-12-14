@@ -11,12 +11,8 @@ import LoopKit
 
 final class AppDelegate: UIResponder, UIApplicationDelegate {
 
-    /// The shared app manager. Per-scene lifecycle is driven by `SceneDelegate`, which
-    /// accesses this instance through the app delegate.
     let loopAppManager = LoopAppManager()
 
-    /// The launch options passed at `didFinishLaunchingWithOptions`, retained so the
-    /// scene delegate can forward them to `LoopAppManager` when it connects.
     private(set) var launchOptions: [UIApplication.LaunchOptionsKey: Any]?
 
     private let log = DiagnosticLog(category: "AppDelegate")
@@ -28,18 +24,10 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
 
         setenv("CFNETWORK_DIAGNOSTICS", "3", 1)
 
-        log.default("lastPathComponent = %{public}@", String(describing: Bundle.main.appStoreReceiptURL?.lastPathComponent))
-
-        // The window is owned by the scene, so app manager initialization and launch are
-        // deferred to `SceneDelegate.scene(_:willConnectTo:options:)`.
         self.launchOptions = launchOptions
+        loopAppManager.registerBackgroundTasks()
+
         return true
-    }
-
-    // MARK: - UIApplicationDelegate - Scene Configuration
-
-    func application(_ application: UIApplication, configurationForConnecting connectingSceneSession: UISceneSession, options: UIScene.ConnectionOptions) -> UISceneConfiguration {
-        return UISceneConfiguration(name: "Default Configuration", sessionRole: connectingSceneSession.role)
     }
 
     // MARK: - UIApplicationDelegate - Environment

@@ -11,14 +11,7 @@ import UserNotifications
 import LoopKit
 import LoopCore
 
-enum NotificationManager {
-
-    enum Action: String {
-        case retryBolus
-        case acknowledgeAlert
-    }
-}
-
+@MainActor
 extension NotificationManager {
     private static var notificationCategories: Set<UNNotificationCategory> {
         var categories = [UNNotificationCategory]()
@@ -39,7 +32,7 @@ extension NotificationManager {
         let acknowledgeAlertAction = UNNotificationAction(
             identifier: Action.acknowledgeAlert.rawValue,
             title: NSLocalizedString("OK", comment: "The title of the notification action to acknowledge a device alert"),
-            options: .foreground
+            options: []
         )
         
         categories.append(UNNotificationCategory(
@@ -48,6 +41,26 @@ extension NotificationManager {
             intentIdentifiers: [],
             options: .customDismissAction
         ))
+
+        let yesStartPresetAction = UNNotificationAction(
+            identifier: Action.startPreset.rawValue,
+            title: NSLocalizedString("Start Preset", comment: "The title of the notification action to start a preset"),
+            options: .foreground
+        )
+
+        let doNotStartPresetAction = UNNotificationAction(
+            identifier: Action.acknowledgeAlert.rawValue,
+            title: NSLocalizedString("Don't Start", comment: "The title of the notification action to not start a preset"),
+            options: []
+        )
+
+        categories.append(UNNotificationCategory(
+            identifier: LoopNotificationCategory.presetReminder.rawValue,
+            actions: [yesStartPresetAction, doNotStartPresetAction],
+            intentIdentifiers: [],
+            options: .customDismissAction
+        ))
+
 
         return Set(categories)
     }
@@ -73,13 +86,19 @@ extension NotificationManager {
                 }
             }
         }
+    }
+
+    static func setNotificationCategories() {
+        let center = UNUserNotificationCenter.current()
         center.setNotificationCategories(notificationCategories)
     }
-    
+
+
 
     // MARK: - Notifications
-    
-    static func sendBolusFailureNotification(for error: PumpManagerError, units: Double, at startDate: Date, activationType: BolusActivationType) {
+
+    @MainActor
+    static func sendBolusFailureNotification(for error: PumpManagerError, units: Double, at startDate: Date, decisionId: UUID?, activationType: BolusActivationType) async throws {
         let notification = UNMutableNotificationContent()
 
         notification.title = NSLocalizedString("Bolus Issue", comment: "The notification title for a bolus issue")
@@ -104,6 +123,10 @@ extension NotificationManager {
             LoopNotificationUserInfoKey.bolusStartDate.rawValue: startDate,
             LoopNotificationUserInfoKey.bolusActivationType.rawValue: activationType.rawValue
         ]
+        
+        if let decisionId {
+            notification.userInfo[LoopNotificationUserInfoKey.decisionId.rawValue] = decisionId.uuidString
+        }
 
         let request = UNNotificationRequest(
             // Only support 1 bolus notification at once
@@ -112,29 +135,16 @@ extension NotificationManager {
             trigger: nil
         )
 
-        UNUserNotificationCenter.current().add(request)
+        try await UNUserNotificationCenter.current().add(request)
     }
     
-    /// With concentrated insulin the remote amount is IU; the title also names the pump units delivered.
-    private static func remoteBolusTitle(amountInUnits: Double, pumpUnits: Double) -> String? {
-        let numberFormatter = QuantityFormatter(for: .internationalUnit()).numberFormatter
-        guard let amountDescription = numberFormatter.string(from: amountInUnits) else {
-            return nil
-        }
-        let concentration = InsulinConcentrationHistory.current
-        guard concentration != .u100, let pumpUnitsDescription = numberFormatter.string(from: pumpUnits) else {
-            return String(format: NSLocalizedString("Remote Bolus Entry: %@ U", comment: "The notification title for a remote bolus. (1: Bolus amount)"), amountDescription)
-        }
-        return String(format: NSLocalizedString("Remote Bolus Entry: %1$@ IU (%2$@ %3$@ pump units)", comment: "The notification title for a remote bolus while concentrated insulin is in use. (1: requested amount in IU, 2: amount in pump units, 3: insulin concentration, e.g. U200)"), amountDescription, pumpUnitsDescription, concentration.label)
-    }
-
-    @MainActor
-    static func sendRemoteBolusNotification(amountInUnits: Double, pumpUnits: Double) {
+    static func sendRemoteBolusNotification(amount: Double) {
         let notification = UNMutableNotificationContent()
-        guard let title = remoteBolusTitle(amountInUnits: amountInUnits, pumpUnits: pumpUnits) else {
+        let quantityFormatter = QuantityFormatter(for: .internationalUnit)
+        guard let amountDescription = quantityFormatter.numberFormatter.string(from: amount) else {
             return
         }
-        notification.title = title
+        notification.title =  String(format: NSLocalizedString("Remote Bolus Entry: %@ U", comment: "The notification title for a remote bolus. (1: Bolus amount)"), amountDescription)
         
         let body = "Success!"
 
@@ -150,14 +160,14 @@ extension NotificationManager {
         UNUserNotificationCenter.current().add(request)
     }
     
-    @MainActor
-    static func sendRemoteBolusFailureNotification(for error: Error, amountInUnits: Double, pumpUnits: Double) {
+    static func sendRemoteBolusFailureNotification(for error: Error, amountInUnits: Double) {
         let notification = UNMutableNotificationContent()
-        guard let title = remoteBolusTitle(amountInUnits: amountInUnits, pumpUnits: pumpUnits) else {
+        let quantityFormatter = QuantityFormatter(for: .internationalUnit)
+        guard let amountDescription = quantityFormatter.numberFormatter.string(from: amountInUnits) else {
             return
         }
 
-        notification.title = title
+        notification.title =  String(format: NSLocalizedString("Remote Bolus Entry: %@ U", comment: "The notification title for a remote failure. (1: Bolus amount)"), amountDescription)
         notification.body = error.localizedDescription
         notification.sound = .default
 
@@ -170,7 +180,6 @@ extension NotificationManager {
         UNUserNotificationCenter.current().add(request)
     }
     
-    @MainActor
     static func sendRemoteCarbEntryNotification(amountInGrams: Double) {
         let notification = UNMutableNotificationContent()
 
@@ -191,7 +200,6 @@ extension NotificationManager {
         UNUserNotificationCenter.current().add(request)
     }
     
-    @MainActor
     static func sendRemoteCarbEntryFailureNotification(for error: Error, amountInGrams: Double) {
         let notification = UNMutableNotificationContent()
         
@@ -274,6 +282,22 @@ extension NotificationManager {
         }
     }
     
+    static func sendRequiredUpdateNotification(appName: String) {
+        let notification = UNMutableNotificationContent()
+        notification.title = String(format: NSLocalizedString("Required %1$@ App Update", comment: "The notification title for a required app update (1: app name)"), appName)
+        notification.body = String(format: NSLocalizedString("To continue to use %1$@, go to the App Store to install the latest version.", comment: "The notification body for a required app update (1: app name)"), appName)
+        notification.interruptionLevel = .critical
+        notification.sound = .defaultCritical
+
+        let request = UNNotificationRequest(
+            identifier: LoopNotificationCategory.requiredUpdate.rawValue,
+            content: notification,
+            trigger: nil
+        )
+
+        UNUserNotificationCenter.current().add(request)
+    }
+
     private static func remoteCarbEntryNotificationBody(amountInGrams: Double) -> String {
         return String(format: NSLocalizedString("Remote Carbs Entry: %d grams", comment: "The carb amount message for a remote carbs entry notification. (1: Carb amount in grams)"), Int(amountInGrams))
     }

@@ -7,70 +7,13 @@
 //
 
 import XCTest
-import HealthKit
+import LoopAlgorithm
 import LoopKit
+
 @testable import LoopCore
 @testable import Loop
 
 public typealias JSONDictionary = [String: Any]
-
-enum DosingTestScenario {
-    case liveCapture // Includes actual dosing history, bg history, etc.
-    case flatAndStable
-    case highAndStable
-    case highAndRisingWithCOB
-    case lowAndFallingWithCOB
-    case lowWithLowTreatment
-    case highAndFalling
-
-    var fixturePrefix: String {
-        switch self {
-        case .liveCapture:
-            return "live_capture_"
-        case .flatAndStable:
-            return "flat_and_stable_"
-        case .highAndStable:
-            return "high_and_stable_"
-        case .highAndRisingWithCOB:
-            return "high_rising_with_cob_"
-        case .lowAndFallingWithCOB:
-            return "low_and_falling_with_cob_"
-        case .lowWithLowTreatment:
-            return "low_with_low_treatment_"
-        case .highAndFalling:
-            return "high_and_falling_"
-        }
-    }
-
-    static let localDateFormatter = ISO8601DateFormatter.localTimeDate()
-
-    static var dateFormatter: ISO8601DateFormatter = {
-        let dateFormatter = ISO8601DateFormatter()
-        dateFormatter.formatOptions = [.withInternetDateTime]
-        return dateFormatter
-    }()
-
-
-    var currentDate: Date {
-        switch self {
-        case .liveCapture:
-            return Self.dateFormatter.date(from: "2023-07-29T19:21:00Z")!
-        case .flatAndStable:
-            return Self.localDateFormatter.date(from: "2020-08-11T20:45:02")!
-        case .highAndStable:
-            return Self.localDateFormatter.date(from: "2020-08-12T12:39:22")!
-        case .highAndRisingWithCOB:
-            return Self.localDateFormatter.date(from: "2020-08-11T21:48:17")!
-        case .lowAndFallingWithCOB:
-            return Self.localDateFormatter.date(from: "2020-08-11T22:06:06")!
-        case .lowWithLowTreatment:
-            return Self.localDateFormatter.date(from: "2020-08-11T22:23:55")!
-        case .highAndFalling:
-            return Self.localDateFormatter.date(from: "2020-08-11T22:59:45")!
-        }
-    }
-
-}
 
 extension TimeZone {
     static var fixtureTimeZone: TimeZone {
@@ -94,7 +37,17 @@ extension ISO8601DateFormatter {
     }
 }
 
+@MainActor
 class LoopDataManagerTests: XCTestCase {
+    
+    class MockAlertIssuer: AlertIssuer {
+        func issueAlert(_ alert: LoopKit.Alert) {
+        }
+
+        func retractAlert(identifier: LoopKit.Alert.Identifier) {
+        }
+    }
+    
     // MARK: Constants for testing
     let retrospectiveCorrectionEffectDuration = TimeInterval(hours: 1)
     let retrospectiveCorrectionGroupingInterval = 1.01
@@ -104,33 +57,37 @@ class LoopDataManagerTests: XCTestCase {
     let defaultAccuracy = 1.0 / 40.0
     
     var suspendThreshold: GlucoseThreshold {
-        return GlucoseThreshold(unit: HKUnit.milligramsPerDeciliter, value: 75)
+        return GlucoseThreshold(unit: .milligramsPerDeciliter, value: 75)
     }
     
     var adultExponentialInsulinModel: InsulinModel = ExponentialInsulinModel(actionDuration: 21600.0, peakActivityTime: 4500.0)
 
     var glucoseTargetRangeSchedule: GlucoseRangeSchedule {
-        return GlucoseRangeSchedule(unit: HKUnit.milligramsPerDeciliter, dailyItems: [
+        return GlucoseRangeSchedule(unit: .milligramsPerDeciliter, dailyItems: [
             RepeatingScheduleValue(startTime: TimeInterval(0), value: DoubleRange(minValue: 100, maxValue: 110)),
             RepeatingScheduleValue(startTime: TimeInterval(28800), value: DoubleRange(minValue: 90, maxValue: 100)),
             RepeatingScheduleValue(startTime: TimeInterval(75600), value: DoubleRange(minValue: 100, maxValue: 110))
         ], timeZone: .utcTimeZone)!
     }
     
-    // MARK: Mock stores
-    var now: Date!
+    // MARK: Stores
+    let persistenceController = PersistenceController.mock()
+    var doseStore = MockDoseStore()
+    var glucoseStore = MockGlucoseStore()
+    var carbStore = MockCarbStore()
     var dosingDecisionStore: MockDosingDecisionStore!
-    var automaticDosingStatus: AutomaticDosingStatus!
     var loopDataManager: LoopDataManager!
-    
-    func setUp(for test: DosingTestScenario,
-               basalDeliveryState: PumpManagerStatus.BasalDeliveryState? = nil,
-               maxBolus: Double = 10,
-               maxBasalRate: Double = 5.0,
-               dosingStrategy: AutomaticDosingStrategy = .tempBasalOnly,
-               dynamicISFSettings: DynamicISFSettings = DynamicISFSettings(),
-               dynamicISFTotalDailyDose: ((Date) -> DynamicISFTotalDailyDose?)? = nil)
-    {
+    var deliveryDelegate: MockDeliveryDelegate!
+    var settingsProvider: MockSettingsProvider!
+    var temporaryPresetsManager: TemporaryPresetsManager!
+
+    private var now: Date { TestingDate.currentTestingDate() }
+
+    func d(_ interval: TimeInterval) -> Date {
+        TestingDate.currentTestingDate().addingTimeInterval(interval)
+    }
+
+    override func setUp() async throws {
         let basalRateSchedule = loadBasalRateScheduleFixture("basal_profile")
         let insulinSensitivitySchedule = InsulinSensitivitySchedule(
             unit: .milligramsPerDeciliter,
@@ -141,63 +98,690 @@ class LoopDataManagerTests: XCTestCase {
             timeZone: .utcTimeZone
         )!
         let carbRatioSchedule = CarbRatioSchedule(
-            unit: .gram(),
+            unit: .gram,
             dailyItems: [
                 RepeatingScheduleValue(startTime: 0.0, value: 10.0),
             ],
             timeZone: .utcTimeZone
         )!
 
-        let settings = LoopSettings(
-            dosingEnabled: false,
+        let settings = StoredSettings(
+            dosingEnabled: true,
             glucoseTargetRangeSchedule: glucoseTargetRangeSchedule,
-            insulinSensitivitySchedule: insulinSensitivitySchedule,
-            basalRateSchedule: basalRateSchedule,
-            carbRatioSchedule: carbRatioSchedule,
-            maximumBasalRatePerHour: maxBasalRate,
-            maximumBolus: maxBolus,
+            maximumBasalRatePerHour: 6,
+            maximumBolus: 5,
             suspendThreshold: suspendThreshold,
-            automaticDosingStrategy: dosingStrategy
+            basalRateSchedule: basalRateSchedule,
+            insulinSensitivitySchedule: insulinSensitivitySchedule,
+            carbRatioSchedule: carbRatioSchedule,
+            automaticDosingStrategy: .automaticBolus
         )
-        
-        let doseStore = MockDoseStore(for: test)
-        doseStore.basalProfile = basalRateSchedule
-        doseStore.basalProfileApplyingOverrideHistory = doseStore.basalProfile
-        doseStore.sensitivitySchedule = insulinSensitivitySchedule
-        let glucoseStore = MockGlucoseStore(for: test)
-        let carbStore = MockCarbStore(for: test)
-        carbStore.insulinSensitivityScheduleApplyingOverrideHistory = insulinSensitivitySchedule
-        carbStore.carbRatioSchedule = carbRatioSchedule
-        
-        let currentDate = glucoseStore.latestGlucose!.startDate
-        now = currentDate
-        
+
+        settingsProvider = MockSettingsProvider(settings: settings)
+
+        TestingDate.setFixedTestingDate(dateFormatter.date(from: "2023-07-29T19:21:00Z")!)
+
+        doseStore.lastAddedPumpData = now
+
         dosingDecisionStore = MockDosingDecisionStore()
-        automaticDosingStatus = AutomaticDosingStatus(automaticDosingEnabled: true, isAutomaticDosingAllowed: true)
+
+        temporaryPresetsManager = TemporaryPresetsManager(settingsProvider: settingsProvider, presetHistory: TemporaryScheduleOverrideHistory())
+
         loopDataManager = LoopDataManager(
-            lastLoopCompleted: currentDate,
-            basalDeliveryState: basalDeliveryState ?? .active(currentDate),
-            settings: settings,
-            overrideHistory: TemporaryScheduleOverrideHistory(),
-            analyticsServicesManager: AnalyticsServicesManager(),
-            localCacheDuration: .days(1),
+            lastLoopCompleted: now,
+            temporaryPresetsManager: temporaryPresetsManager,
+            settingsProvider: settingsProvider,
             doseStore: doseStore,
             glucoseStore: glucoseStore,
             carbStore: carbStore,
+            crashRecoveryManager: CrashRecoveryManager(alertIssuer: MockAlertIssuer()),
             dosingDecisionStore: dosingDecisionStore,
-            latestStoredSettingsProvider: MockLatestStoredSettingsProvider(),
-            now: { currentDate },
-            pumpInsulinType: .novolog,
-            automaticDosingStatus: automaticDosingStatus,
             trustedTimeOffset: { 0 },
-            dynamicISFSettings: { dynamicISFSettings },
-            dynamicISFDailyTotals: DynamicISFDailyTotalsStore(defaults: nil),
-            dynamicISFTotalDailyDose: dynamicISFTotalDailyDose
+            analyticsServicesManager: nil,
+            carbAbsorptionModel: .piecewiseLinear
         )
+
+        deliveryDelegate = MockDeliveryDelegate()
+        loopDataManager.deliveryDelegate = deliveryDelegate
+
+        deliveryDelegate.basalDeliveryState = .active(now.addingTimeInterval(-.hours(2)))
     }
-    
+
     override func tearDownWithError() throws {
         loopDataManager = nil
+    }
+
+    // MARK: Functions to load fixtures
+    func loadLocalDateGlucoseEffect(_ name: String) -> [GlucoseEffect] {
+        let fixture: [JSONDictionary] = loadFixture(name)
+        let localDateFormatter = ISO8601DateFormatter.localTimeDate()
+
+        return fixture.map {
+            return GlucoseEffect(startDate: localDateFormatter.date(from: $0["date"] as! String)!, quantity: LoopQuantity(unit: LoopUnit(from: $0["unit"] as! String), doubleValue:$0["amount"] as! Double))
+        }
+    }
+
+    func loadPredictedGlucoseFixture(_ name: String) -> [PredictedGlucoseValue] {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+
+        let url = bundle.url(forResource: name, withExtension: "json")!
+        return try! decoder.decode([PredictedGlucoseValue].self, from: try! Data(contentsOf: url))
+    }
+
+    // MARK: Tests
+    func testForecastFromLiveCaptureInputData() async {
+
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let url = bundle.url(forResource: "live_capture_input", withExtension: "json")!
+        let predictionInput = try! decoder.decode(LoopPredictionInput.self, from: try! Data(contentsOf: url))
+
+        // Therapy settings in the "live capture" input only have one value, so we can fake some schedules
+        // from the first entry of each therapy setting's history.
+        let basalRateSchedule = BasalRateSchedule(dailyItems: [
+            RepeatingScheduleValue(startTime: 0, value: predictionInput.basal.first!.value)
+        ])
+        let insulinSensitivitySchedule = InsulinSensitivitySchedule(
+            unit: .milligramsPerDeciliter,
+            dailyItems: [
+                RepeatingScheduleValue(startTime: 0, value: predictionInput.sensitivityMgdlPerUnit.first!.value)
+            ],
+            timeZone: .utcTimeZone
+        )!
+        let carbRatioSchedule = CarbRatioSchedule(
+            unit: .gram,
+            dailyItems: [
+                RepeatingScheduleValue(startTime: 0.0, value: predictionInput.carbRatio.first!.value)
+            ],
+            timeZone: .utcTimeZone
+        )!
+
+        settingsProvider.settings = StoredSettings(
+            dosingEnabled: true,
+            glucoseTargetRangeSchedule: glucoseTargetRangeSchedule,
+            maximumBasalRatePerHour: 10,
+            maximumBolus: 5,
+            suspendThreshold: GlucoseThreshold(unit: .milligramsPerDeciliter, value: 65),
+            basalRateSchedule: basalRateSchedule,
+            insulinSensitivitySchedule: insulinSensitivitySchedule,
+            carbRatioSchedule: carbRatioSchedule,
+            automaticDosingStrategy: .automaticBolus
+        )
+
+        glucoseStore.storedGlucose = predictionInput.glucoseHistory.map { StoredGlucoseSample.from(fixture: $0) }
+
+        let currentDate = glucoseStore.latestGlucose!.startDate
+        TestingDate.setFixedTestingDate(currentDate)
+
+        doseStore.doseHistory = predictionInput.doses.map { DoseEntry.from(fixture: $0) }
+        doseStore.lastAddedPumpData = predictionInput.doses.last!.startDate
+        carbStore.carbHistory = predictionInput.carbEntries.map { StoredCarbEntry.from(fixture: $0) }
+
+        let expectedPredictedGlucose = loadPredictedGlucoseFixture("live_capture_predicted_glucose")
+
+        await loopDataManager.updateDisplayState()
+
+        let predictedGlucose = loopDataManager.displayState.output?.predictedGlucose
+
+        XCTAssertNotNil(predictedGlucose)
+
+        XCTAssertEqual(expectedPredictedGlucose.count, predictedGlucose!.count)
+
+        for (expected, calculated) in zip(expectedPredictedGlucose, predictedGlucose!) {
+            XCTAssertEqual(expected.startDate, calculated.startDate)
+            XCTAssertEqual(expected.quantity.doubleValue(for: .milligramsPerDeciliter), calculated.mgdl, accuracy: defaultAccuracy)
+        }
+
+        await loopDataManager.loop()
+
+        XCTAssertEqual(0, deliveryDelegate.lastEnact.bolus)
+        XCTAssertEqual(0, deliveryDelegate.lastEnact.tempBasal?.unitsPerHour)
+    }
+
+
+    func testDisplayUpdatesRequestedTogetherShareRuns() async {
+        glucoseStore.storedGlucose = [
+            StoredGlucoseSample(startDate: d(.minutes(-1)), quantity: .glucose(value: 120)),
+        ]
+        await loopDataManager.updateDisplayState()
+        let fetchesPerUpdate = glucoseStore.getGlucoseSamplesCallCount
+        glucoseStore.getGlucoseSamplesCallCount = 0
+
+        await withTaskGroup(of: Void.self) { group in
+            for _ in 0..<5 {
+                group.addTask { await self.loopDataManager.updateDisplayState() }
+            }
+        }
+
+        XCTAssertGreaterThan(fetchesPerUpdate, 0)
+        XCTAssertLessThanOrEqual(glucoseStore.getGlucoseSamplesCallCount, 2 * fetchesPerUpdate)
+        XCTAssertEqual(120, loopDataManager.eventualBG)
+    }
+
+    func testDisplayUpdateRequestedDuringAnUpdateSeesNewData() async {
+        glucoseStore.storedGlucose = [
+            StoredGlucoseSample(startDate: d(.minutes(-1)), quantity: .glucose(value: 120)),
+        ]
+        let first = Task { await self.loopDataManager.updateDisplayState() }
+        await Task.yield()
+        glucoseStore.storedGlucose = [
+            StoredGlucoseSample(startDate: d(.minutes(-1)), quantity: .glucose(value: 150)),
+        ]
+        await loopDataManager.updateDisplayState()
+        await first.value
+
+        XCTAssertEqual(150, loopDataManager.eventualBG)
+    }
+
+    func testHighAndStable() async {
+        glucoseStore.storedGlucose = [
+            StoredGlucoseSample(startDate: d(.minutes(-1)), quantity: .glucose(value: 120)),
+        ]
+
+        await loopDataManager.updateDisplayState()
+
+        XCTAssertEqual(120, loopDataManager.eventualBG)
+        XCTAssert(loopDataManager.displayState.output!.effects.momentum.isEmpty)
+
+        await loopDataManager.loop()
+
+        XCTAssertEqual(0.2, deliveryDelegate.lastEnact.bolus!, accuracy: defaultAccuracy)
+    }
+
+    private func mmol(_ mgdl: Double) -> Double {
+        LoopQuantity(unit: .milligramsPerDeciliter, doubleValue: mgdl).doubleValue(for: .millimolesPerLiter)
+    }
+
+    /// The setUp therapy settings, expressed in mmol/L
+    private func useMmolSettings() {
+        settingsProvider.settings.insulinSensitivitySchedule = InsulinSensitivitySchedule(
+            unit: .millimolesPerLiter,
+            dailyItems: [
+                RepeatingScheduleValue(startTime: 0, value: mmol(45)),
+                RepeatingScheduleValue(startTime: 32400, value: mmol(55))
+            ],
+            timeZone: .utcTimeZone
+        )!
+        settingsProvider.settings.glucoseTargetRangeSchedule = GlucoseRangeSchedule(unit: .millimolesPerLiter, dailyItems: [
+            RepeatingScheduleValue(startTime: TimeInterval(0), value: DoubleRange(minValue: mmol(100), maxValue: mmol(110))),
+            RepeatingScheduleValue(startTime: TimeInterval(28800), value: DoubleRange(minValue: mmol(90), maxValue: mmol(100))),
+            RepeatingScheduleValue(startTime: TimeInterval(75600), value: DoubleRange(minValue: mmol(100), maxValue: mmol(110)))
+        ], timeZone: .utcTimeZone)!
+        settingsProvider.settings.suspendThreshold = GlucoseThreshold(unit: .millimolesPerLiter, value: mmol(75))
+    }
+
+    func testMmolSettingsDoseTheSameAsMgdl() async throws {
+        useMmolSettings()
+        glucoseStore.storedGlucose = [
+            StoredGlucoseSample(startDate: d(.minutes(-1)), quantity: LoopQuantity(unit: .millimolesPerLiter, doubleValue: mmol(120))),
+        ]
+
+        let input = try await loopDataManager.fetchData(for: now)
+        let sensitivityNow = input.sensitivityMgdlPerUnit.first { $0.startDate <= now && $0.endDate > now }!.value
+        let targetNow = input.targetMgdl.first { $0.startDate <= now && $0.endDate > now }!.value
+        XCTAssertEqual(sensitivityNow, 55, accuracy: 1e-9)
+        XCTAssertEqual(targetNow.lowerBound, 90, accuracy: 1e-9)
+        XCTAssertEqual(targetNow.upperBound, 100, accuracy: 1e-9)
+        XCTAssertEqual(input.suspendThresholdMgdl!, 75, accuracy: 1e-9)
+
+        await loopDataManager.updateDisplayState()
+        XCTAssertEqual(120, loopDataManager.eventualBG!, accuracy: 1e-9)
+
+        await loopDataManager.loop()
+        XCTAssertEqual(0.2, deliveryDelegate.lastEnact.bolus!, accuracy: defaultAccuracy)
+    }
+
+    func testMmolSettingsRecommendTheSameManualBolusAsMgdl() async throws {
+        let values: [Double] = [100, 130, 160, 190]
+        func history(_ unit: LoopUnit) -> [StoredGlucoseSample] {
+            values.enumerated().map { index, mgdl in
+                let value = unit == .milligramsPerDeciliter ? mgdl : mmol(mgdl)
+                return StoredGlucoseSample(startDate: d(.minutes(Double(5 * index - 18))), quantity: LoopQuantity(unit: unit, doubleValue: value))
+            }
+        }
+        let carbs = CarbEntryChange.add(NewCarbEntry(syncIdentifier: "mmol-test", quantity: .carbs(value: 30), startDate: d(.minutes(-1)), foodType: nil, absorptionTime: .hours(3)))
+
+        glucoseStore.storedGlucose = history(.milligramsPerDeciliter)
+        let mgdlRecommendation = try await loopDataManager.recommendManualBolus(carbEntryChange: carbs)!
+        let mgdlPreview = try await loopDataManager.generatePrediction(carbEntryChange: carbs, potentialDose: nil, manualGlucose: nil).predictedGlucose
+
+        useMmolSettings()
+        glucoseStore.storedGlucose = history(.millimolesPerLiter)
+        let mmolRecommendation = try await loopDataManager.recommendManualBolus(carbEntryChange: carbs)!
+        let mmolPreview = try await loopDataManager.generatePrediction(carbEntryChange: carbs, potentialDose: nil, manualGlucose: nil).predictedGlucose
+
+        XCTAssertGreaterThan(mgdlRecommendation.amount, 0)
+        XCTAssertEqual(mmolRecommendation.amount, mgdlRecommendation.amount, accuracy: 1e-9)
+        XCTAssertEqual(mmolRecommendation.notice == nil, mgdlRecommendation.notice == nil)
+        XCTAssertEqual(mmolPreview.count, mgdlPreview.count)
+        for (mmolValue, mgdlValue) in zip(mmolPreview, mgdlPreview) {
+            XCTAssertEqual(mmolValue.startDate, mgdlValue.startDate)
+            XCTAssertEqual(mmolValue.quantity.doubleValue(for: .milligramsPerDeciliter), mgdlValue.quantity.doubleValue(for: .milligramsPerDeciliter), accuracy: 1e-9)
+        }
+    }
+
+    func testLoopCoreConstantsMatchTheAlgorithm() {
+        XCTAssertEqual(LoopCoreConstants.inputDataRecencyInterval, Algorithm.inputDataRecencyInterval)
+        XCTAssertEqual(LoopCoreConstants.maximumCarbAbsorptionTimeInterval, LoopAlgorithm.CarbMath.maximumAbsorptionTimeInterval)
+    }
+
+    func testHighAndFalling() async {
+        glucoseStore.storedGlucose = [
+            StoredGlucoseSample(startDate: d(.minutes(-18)), quantity: .glucose(value: 200)),
+            StoredGlucoseSample(startDate: d(.minutes(-13)), quantity: .glucose(value: 190)),
+            StoredGlucoseSample(startDate: d(.minutes(-8)), quantity: .glucose(value: 180)),
+            StoredGlucoseSample(startDate: d(.minutes(-3)), quantity: .glucose(value: 170)),
+        ]
+
+        await loopDataManager.updateDisplayState()
+
+        XCTAssertEqual(129.3, loopDataManager.eventualBG!, accuracy: 0.5)
+        XCTAssert(!loopDataManager.displayState.output!.effects.momentum.isEmpty)
+
+        await loopDataManager.loop()
+
+        // Should correct high.
+        XCTAssertEqual(0.25, deliveryDelegate.lastEnact.bolus!, accuracy: defaultAccuracy)
+    }
+
+    func testHighAndRisingWithCOB() async {
+        glucoseStore.storedGlucose = [
+            StoredGlucoseSample(startDate: d(.minutes(-18)), quantity: .glucose(value: 200)),
+            StoredGlucoseSample(startDate: d(.minutes(-13)), quantity: .glucose(value: 210)),
+            StoredGlucoseSample(startDate: d(.minutes(-8)), quantity: .glucose(value: 220)),
+            StoredGlucoseSample(startDate: d(.minutes(-3)), quantity: .glucose(value: 230)),
+        ]
+
+        await loopDataManager.updateDisplayState()
+
+        XCTAssertEqual(270.7, loopDataManager.eventualBG!, accuracy: 0.5)
+        XCTAssert(!loopDataManager.displayState.output!.effects.momentum.isEmpty)
+
+        await loopDataManager.loop()
+
+        // Should correct high.
+        XCTAssertEqual(1.3, deliveryDelegate.lastEnact.bolus!, accuracy: defaultAccuracy)
+    }
+
+    func testLowAndFalling() async {
+        glucoseStore.storedGlucose = [
+            StoredGlucoseSample(startDate: d(.minutes(-18)), quantity: .glucose(value: 100)),
+            StoredGlucoseSample(startDate: d(.minutes(-13)), quantity: .glucose(value: 95)),
+            StoredGlucoseSample(startDate: d(.minutes(-8)), quantity: .glucose(value: 90)),
+            StoredGlucoseSample(startDate: d(.minutes(-3)), quantity: .glucose(value: 85)),
+        ]
+
+        await loopDataManager.updateDisplayState()
+
+        XCTAssertEqual(64.6, loopDataManager.eventualBG!, accuracy: 0.5)
+        XCTAssert(!loopDataManager.displayState.output!.effects.momentum.isEmpty)
+
+        await loopDataManager.loop()
+
+        // Should not bolus, and should low temp.
+        XCTAssertEqual(0, deliveryDelegate.lastEnact.bolus!, accuracy: defaultAccuracy)
+        XCTAssertEqual(0, deliveryDelegate.lastEnact.tempBasal!.unitsPerHour, accuracy: defaultAccuracy)
+    }
+
+
+    func testLowAndFallingWithCOB() async {
+        glucoseStore.storedGlucose = [
+            StoredGlucoseSample(startDate: d(.minutes(-18)), quantity: .glucose(value: 100)),
+            StoredGlucoseSample(startDate: d(.minutes(-13)), quantity: .glucose(value: 95)),
+            StoredGlucoseSample(startDate: d(.minutes(-8)), quantity: .glucose(value: 92)),
+            StoredGlucoseSample(startDate: d(.minutes(-3)), quantity: .glucose(value: 90)),
+        ]
+
+        carbStore.carbHistory = [
+            StoredCarbEntry(startDate: d(.minutes(-5)), quantity: .carbs(value: 20))
+        ]
+
+        await loopDataManager.updateDisplayState()
+
+        XCTAssertEqual(191.4, loopDataManager.eventualBG!, accuracy: 0.5)
+        XCTAssert(!loopDataManager.displayState.output!.effects.momentum.isEmpty)
+
+        await loopDataManager.loop()
+
+        // Because eventual is high, but mid-term is low, stay neutral in delivery.
+        XCTAssertEqual(0, deliveryDelegate.lastEnact.bolus!, accuracy: defaultAccuracy)
+    }
+
+    func testOpenLoopCancelsTempBasal() async {
+        glucoseStore.storedGlucose = [
+            StoredGlucoseSample(startDate: d(.minutes(-1)), quantity: .glucose(value: 150)),
+        ]
+
+        let dose = DoseEntry(type: .tempBasal, startDate: Date(), value: 1.0, unit: .unitsPerHour, doseId: nil)
+        deliveryDelegate.basalDeliveryState = .tempBasal(dose)
+
+        dosingDecisionStore.storeExpectation = expectation(description: #function)
+        // DIY: loop decision + post-dose remote-recommendation decision. Wait for
+        // both so the second (async) store can't leak into a later test.
+        dosingDecisionStore.storeExpectation!.expectedFulfillmentCount = 2
+        settingsProvider.dosingEnabled = false
+
+        await fulfillment(of: [dosingDecisionStore.storeExpectation!], timeout: 1.0)
+
+        let expectedAutomaticDoseRecommendation = AutomaticDoseRecommendation(basalAdjustment: .cancel, direction: .decrease)
+        XCTAssertEqual(deliveryDelegate.lastEnact.bolus, expectedAutomaticDoseRecommendation.bolusUnits)
+        XCTAssertEqual(deliveryDelegate.lastEnact.tempBasal, expectedAutomaticDoseRecommendation.basalAdjustment)
+        XCTAssertEqual(dosingDecisionStore.dosingDecisions.count, 2)
+        XCTAssertEqual(dosingDecisionStore.dosingDecisions[0].reason, "automaticDosingDisabled")
+        XCTAssertEqual(dosingDecisionStore.dosingDecisions[0].automaticDoseRecommendation, expectedAutomaticDoseRecommendation)
+    }
+
+    func testLoopEnactsTempBasalWithoutManualBolusRecommendation() async {
+        glucoseStore.storedGlucose = [
+            StoredGlucoseSample(startDate: d(.minutes(-1)), quantity: .glucose(value: 150)),
+        ]
+
+        settingsProvider.settings.automaticDosingStrategy = .tempBasalOnly
+
+        await loopDataManager.loop()
+
+        let expectedAutomaticDoseRecommendation = AutomaticDoseRecommendation(basalAdjustment: TempBasalRecommendation(unitsPerHour: 3.0, duration: .minutes(30)), direction: .increase)
+        XCTAssertEqual(deliveryDelegate.lastEnact.bolus, expectedAutomaticDoseRecommendation.bolusUnits)
+        XCTAssertEqual(deliveryDelegate.lastEnact.tempBasal, expectedAutomaticDoseRecommendation.basalAdjustment)
+        XCTAssertEqual(dosingDecisionStore.dosingDecisions.count, 2)  // DIY: loop decision + post-dose remote-recommendation decision
+        if dosingDecisionStore.dosingDecisions.count == 2 {
+            XCTAssertEqual(dosingDecisionStore.dosingDecisions[0].reason, "loop")
+            XCTAssertEqual(dosingDecisionStore.dosingDecisions[0].automaticDoseRecommendation, expectedAutomaticDoseRecommendation)
+            XCTAssertNil(dosingDecisionStore.dosingDecisions[0].manualBolusRecommendation)
+            XCTAssertNil(dosingDecisionStore.dosingDecisions[0].manualBolusRequested)
+        }
+    }
+
+    func testOngoingTempBasalIsSufficient() async {
+        // LoopDataManager should trim future temp basals when running the algorithm.
+        // and should not include effects from future delivery of the temp basal in its prediction.
+
+        glucoseStore.storedGlucose = [
+            StoredGlucoseSample(startDate: d(.minutes(-4)), quantity: .glucose(value: 100)),
+        ]
+
+        carbStore.carbHistory = [
+            StoredCarbEntry(startDate: d(.minutes(-5)), quantity: .carbs(value: 20))
+        ]
+
+        // Temp basal started one minute ago, covering carbs.
+        let dose = DoseEntry(
+            type: .tempBasal,
+            startDate:  d(.minutes(-1)),
+            endDate: d(.minutes(29)),
+            value: 5.05,
+            unit: .unitsPerHour,
+            doseId: nil,
+        )
+        deliveryDelegate.basalDeliveryState = .tempBasal(dose)
+
+        doseStore.doseHistory = [ dose ]
+
+        settingsProvider.settings.automaticDosingStrategy = .tempBasalOnly
+
+        await loopDataManager.loop()
+
+        // Should not adjust delivery, as existing temp basal is correct.
+        let basalAdjustment = TempBasalRecommendation(unitsPerHour: 5.046818181818183, duration: .seconds(1800))
+        let expectedAutomaticDoseRecommendation = AutomaticDoseRecommendation(basalAdjustment: basalAdjustment, direction: .increase)
+        XCTAssertEqual(dosingDecisionStore.dosingDecisions.count, 2)  // DIY: loop decision + post-dose remote-recommendation decision
+        if dosingDecisionStore.dosingDecisions.count == 2 {
+            XCTAssertEqual(dosingDecisionStore.dosingDecisions[0].reason, "loop")
+            XCTAssertEqual(dosingDecisionStore.dosingDecisions[0].automaticDoseRecommendation, expectedAutomaticDoseRecommendation)
+            XCTAssertNil(dosingDecisionStore.dosingDecisions[0].manualBolusRecommendation)
+            XCTAssertNil(dosingDecisionStore.dosingDecisions[0].manualBolusRequested)
+        }
+    }
+
+
+    func testLoopRecommendsTempBasalWithoutEnactingIfOpenLoop() async {
+        glucoseStore.storedGlucose = [
+            StoredGlucoseSample(startDate: d(.minutes(-1)), quantity: .glucose(value: 150)),
+        ]
+        settingsProvider.dosingEnabled = false
+        settingsProvider.settings.automaticDosingStrategy = .tempBasalOnly
+
+        await loopDataManager.loop()
+
+        let expectedAutomaticDoseRecommendation = AutomaticDoseRecommendation(basalAdjustment: TempBasalRecommendation(unitsPerHour: 3.0, duration: .minutes(30)), direction: .increase)
+        XCTAssertNil(deliveryDelegate.lastEnact.bolus)
+        XCTAssertNil(deliveryDelegate.lastEnact.tempBasal)
+        XCTAssertEqual(dosingDecisionStore.dosingDecisions.count, 2)  // DIY: loop decision + post-dose remote-recommendation decision
+        XCTAssertEqual(dosingDecisionStore.dosingDecisions[0].reason, "loop")
+        XCTAssertEqual(dosingDecisionStore.dosingDecisions[0].automaticDoseRecommendation, expectedAutomaticDoseRecommendation)
+        XCTAssertNil(dosingDecisionStore.dosingDecisions[0].manualBolusRecommendation)
+        XCTAssertNil(dosingDecisionStore.dosingDecisions[0].manualBolusRequested)
+    }
+
+    func testLoopGetStateRecommendsManualBolusWithoutMomentum() async {
+        glucoseStore.storedGlucose = [
+            StoredGlucoseSample(startDate: d(.minutes(-18)), quantity: .glucose(value: 100)),
+            StoredGlucoseSample(startDate: d(.minutes(-13)), quantity: .glucose(value: 130)),
+            StoredGlucoseSample(startDate: d(.minutes(-8)), quantity: .glucose(value: 160)),
+            StoredGlucoseSample(startDate: d(.minutes(-3)), quantity: .glucose(value: 190)),
+        ]
+
+        loopDataManager.usePositiveMomentumAndRCForManualBoluses = true
+        var recommendation = try! await loopDataManager.recommendManualBolus()!
+        XCTAssertEqual(recommendation.amount, 3.6, accuracy: 0.01)
+
+        loopDataManager.usePositiveMomentumAndRCForManualBoluses = false
+        recommendation = try! await loopDataManager.recommendManualBolus()!
+        XCTAssertEqual(recommendation.amount, 1.75, accuracy: 0.01)
+
+    }
+
+    private func pendingCarbEntry(at date: Date) -> CarbEntryChange {
+        .add(NewCarbEntry(date: now, syncIdentifier: UUID().uuidString,
+                          quantity: LoopQuantity(unit: .gram, doubleValue: 20),
+                          startDate: date, foodType: nil, absorptionTime: .hours(3)))
+    }
+
+    private func assertManualBolusAndPreviewSucceed(for change: CarbEntryChange) async throws {
+        glucoseStore.storedGlucose = [
+            StoredGlucoseSample(startDate: d(.minutes(-1)), quantity: .glucose(value: 150))
+        ]
+        let recommendation = try await loopDataManager.recommendManualBolus(carbEntryChange: change)
+        XCTAssertNotNil(recommendation)
+        let preview = try await loopDataManager.generatePrediction(
+            carbEntryChange: change, potentialDose: nil, manualGlucose: nil)
+        XCTAssertFalse(preview.predictedGlucose.isEmpty)
+    }
+
+    func testPendingCarbEntryRemainsCoveredAfterBolusScreenAges() async throws {
+        let openedAt = now
+        let change = pendingCarbEntry(at: d(.hours(-12)))
+        try await assertManualBolusAndPreviewSucceed(for: change)
+
+        // The same pending entry survives a five-minute refresh. It is now older than
+        // the normal 12-hour-and-one-minute query window in fetchData.
+        TestingDate.setFixedTestingDate(openedAt.addingTimeInterval(.minutes(5)))
+        try await assertManualBolusAndPreviewSucceed(for: change)
+    }
+
+    func testEditedCarbEntryOutsideNormalWindowIsCovered() async throws {
+        let original = StoredCarbEntry(startDate: d(.hours(-13)),
+                                      quantity: LoopQuantity(unit: .gram, doubleValue: 30),
+                                      absorptionTime: .hours(3))
+        carbStore.carbHistory = [original]
+        let update = CarbEntryUpdate(date: now, quantity: LoopQuantity(unit: .gram, doubleValue: 20),
+                                     startDate: original.startDate, foodType: nil, absorptionTime: .hours(3))
+        try await assertManualBolusAndPreviewSucceed(for: .edit(original, update))
+    }
+
+    func testExtendedCarbScheduleCoverageIncludesHistoricalOverride() async throws {
+        let entryDate = d(.hours(-13))
+        let override = TemporaryScheduleOverride(
+            context: .custom,
+            settings: TemporaryPresetSettings(targetRange: nil, insulinNeedsScaleFactor: 2),
+            startDate: entryDate,
+            duration: .finite(.minutes(30)),
+            enactTrigger: .local,
+            syncIdentifier: UUID())
+        temporaryPresetsManager.presetHistory.recordOverride(override)
+
+        let input = try await loopDataManager.fetchData(for: now, ensureCarbCoverageStart: entryDate)
+        let ratio = try XCTUnwrap(input.carbRatio.closestPrior(to: entryDate))
+        let sensitivity = try XCTUnwrap(input.sensitivityMgdlPerUnit.closestPrior(to: entryDate))
+        XCTAssertEqual(ratio.value, settingsProvider.settings.carbRatioSchedule!.value(at: entryDate) / 2)
+        XCTAssertEqual(sensitivity.value,
+                       settingsProvider.settings.insulinSensitivitySchedule!.value(at: entryDate) / 2)
+    }
+
+    func testRecentPendingCarbDoesNotShortenNormalScheduleHistory() async throws {
+        let normal = try await loopDataManager.fetchData(for: now)
+        let recent = try await loopDataManager.fetchData(for: now, ensureCarbCoverageStart: d(.minutes(-5)))
+        XCTAssertEqual(normal.carbRatio, recent.carbRatio)
+        XCTAssertEqual(normal.sensitivityMgdlPerUnit, recent.sensitivityMgdlPerUnit)
+    }
+
+    func testSlowRetrospectiveCorrectionReadsThreeDaysOfHistory() async throws {
+        glucoseStore.storedGlucose = [
+            StoredGlucoseSample(startDate: d(.hours(-71)), quantity: .glucose(value: 120)),
+            StoredGlucoseSample(startDate: d(.minutes(-1)), quantity: .glucose(value: 150))
+        ]
+        carbStore.carbHistory = [
+            StoredCarbEntry(startDate: d(.hours(-80)), quantity: .carbs(value: 20))
+        ]
+
+        let normal = try await loopDataManager.fetchData(for: now)
+        XCTAssertEqual(normal.glucoseHistory.count, 1)
+        XCTAssertTrue(normal.carbEntries.isEmpty)
+        XCTAssertFalse(normal.experiments.contains(.slowRetrospectiveCorrection))
+
+        UserDefaults.standard.slowRetrospectiveCorrectionEnabled = true
+        defer { UserDefaults.standard.slowRetrospectiveCorrectionEnabled = false }
+
+        let slow = try await loopDataManager.fetchData(for: now)
+        XCTAssertEqual(slow.glucoseHistory.count, 2)
+        XCTAssertEqual(slow.carbEntries.count, 1)
+        XCTAssertTrue(slow.experiments.contains(.slowRetrospectiveCorrection))
+        // The algorithm refuses carb entries older than the carb ratio and ISF timelines.
+        XCTAssertLessThanOrEqual(try XCTUnwrap(slow.carbRatio.first).startDate, d(.hours(-80)))
+        XCTAssertLessThanOrEqual(try XCTUnwrap(slow.sensitivityMgdlPerUnit.first).startDate, d(.hours(-80)))
+    }
+
+    func testSlowRetrospectiveCorrectionIsRecordedOnTheDosingDecision() async throws {
+        // Three days of a slow rise that no carbs or insulin explain
+        glucoseStore.storedGlucose = stride(from: 864, through: 1, by: -1).map { step in
+            StoredGlucoseSample(startDate: d(.minutes(Double(-5 * step) + 4)), quantity: .glucose(value: 250 - 0.15 * Double(step)))
+        }
+        UserDefaults.standard.slowRetrospectiveCorrectionEnabled = true
+        defer { UserDefaults.standard.slowRetrospectiveCorrectionEnabled = false }
+
+        await loopDataManager.loop()
+
+        let slow = try XCTUnwrap(loopDataManager.displayState.output?.slowRetrospectiveCorrection)
+        XCTAssertGreaterThan(slow.level, 0)
+        XCTAssertLessThan(slow.multiplier, 1)
+
+        let experiment = try XCTUnwrap(dosingDecisionStore.dosingDecisions.first?.algorithmExperiments?.first { $0.identifier == "slowRetrospectiveCorrection" })
+        guard case .object(let parameters)? = experiment.parameters, case .number(let multiplier)? = parameters["multiplier"] else {
+            return XCTFail("The multiplier is not recorded")
+        }
+        XCTAssertEqual(multiplier, slow.multiplier, accuracy: 0.01)
+    }
+
+    func testSlowRetrospectiveCorrectionRunsBetweenCyclesUseTheCyclesLevel() async throws {
+        glucoseStore.storedGlucose = stride(from: 864, through: 1, by: -1).map { step in
+            StoredGlucoseSample(startDate: d(.minutes(Double(-5 * step) + 4)), quantity: .glucose(value: 250 - 0.15 * Double(step)))
+        }
+        UserDefaults.standard.slowRetrospectiveCorrectionEnabled = true
+        defer { UserDefaults.standard.slowRetrospectiveCorrectionEnabled = false }
+
+        // Before any cycle, a run reads the whole window.
+        await loopDataManager.updateDisplayState()
+        XCTAssertEqual(loopDataManager.displayState.input?.glucoseHistory.count, 864)
+        XCTAssertNil(loopDataManager.displayState.input?.slowRetrospectiveCorrectionLevel)
+        let fullWindowLevel = try XCTUnwrap(loopDataManager.displayState.output?.slowRetrospectiveCorrection?.level)
+
+        // After a cycle, runs read the usual history with the cycle's level.
+        await loopDataManager.loop()
+        let input = try XCTUnwrap(loopDataManager.displayState.input)
+        XCTAssertLessThan(input.glucoseHistory.count, 13 * 12)
+        let level = try XCTUnwrap(input.slowRetrospectiveCorrectionLevel)
+        XCTAssertEqual(level, fullWindowLevel, accuracy: 1e-9)
+        XCTAssertEqual(try XCTUnwrap(loopDataManager.displayState.output?.slowRetrospectiveCorrection?.level), level)
+
+        // An old level is not used.
+        TestingDate.setFixedTestingDate(now.addingTimeInterval(.minutes(20)))
+        let later = try await loopDataManager.fetchData()
+        XCTAssertNil(later.slowRetrospectiveCorrectionLevel)
+        XCTAssertGreaterThan(later.glucoseHistory.count, 13 * 12)
+    }
+
+    private func assertMissingCarbScheduleThrows(_ detail: ConfigurationErrorDetail, preview: Bool) async throws {
+        glucoseStore.storedGlucose = [
+            StoredGlucoseSample(startDate: d(.minutes(-1)), quantity: .glucose(value: 150))
+        ]
+        let change = pendingCarbEntry(at: d(.hours(-13)))
+        // Nonempty histories can still fail to cover the pending entry. Simulate a
+        // provider that cannot supply the requested older history.
+        if detail == .carbRatioSchedule {
+            settingsProvider.carbRatioHistory = [
+                AbsoluteScheduleValue(startDate: d(.hours(-12)), endDate: d(.hours(8)), value: 10)
+            ]
+        } else {
+            settingsProvider.insulinSensitivityHistory = [
+                AbsoluteScheduleValue(startDate: d(.hours(-12)), endDate: d(.hours(8)),
+                                      value: .glucose(value: 50))
+            ]
+        }
+        do {
+            if preview {
+                _ = try await loopDataManager.generatePrediction(
+                    carbEntryChange: change, potentialDose: nil, manualGlucose: nil)
+            } else {
+                _ = try await loopDataManager.recommendManualBolus(carbEntryChange: change)
+            }
+            XCTFail("Expected a recoverable missing-schedule error")
+        } catch LoopError.configurationError(let actual) {
+            XCTAssertEqual(actual, detail)
+        }
+    }
+
+    func testManualBolusRejectsMissingCarbRatioCoverage() async throws {
+        try await assertMissingCarbScheduleThrows(.carbRatioSchedule, preview: false)
+    }
+
+    func testManualBolusRejectsMissingSensitivityCoverage() async throws {
+        try await assertMissingCarbScheduleThrows(.insulinSensitivitySchedule, preview: false)
+    }
+
+    func testPreviewRejectsMissingCarbRatioCoverage() async throws {
+        try await assertMissingCarbScheduleThrows(.carbRatioSchedule, preview: true)
+    }
+
+    func testPreviewRejectsMissingSensitivityCoverage() async throws {
+        try await assertMissingCarbScheduleThrows(.insulinSensitivitySchedule, preview: true)
+    }
+
+    func testFetchDataWithHighInsulinNeedsPresetMitigation() async throws {
+        var input = try await loopDataManager.fetchData(for: now)
+        XCTAssertEqual(input.targetMgdl.count, 1)
+        XCTAssertEqual(input.targetMgdl[0].value, 90...100)
+        XCTAssertEqual(input.suspendThresholdMgdl, 75.0)
+
+        let override = TemporaryScheduleOverride(
+            context: .custom,
+            settings: TemporaryPresetSettings(
+                targetRange: nil,
+                insulinNeedsScaleFactor: 1.75
+            ),
+            startDate: now.addingTimeInterval(.minutes(-1)),
+            duration: .finite(.hours(2)),
+            enactTrigger: .local,
+            syncIdentifier: UUID()
+        )
+
+        temporaryPresetsManager.scheduleOverride = override
+
+        input = try await loopDataManager.fetchData(for: now)
+        XCTAssertEqual(input.targetMgdl.count, 1)
+        XCTAssertEqual(input.targetMgdl[0].value, 110...110)
+        XCTAssertEqual(input.suspendThresholdMgdl, 110.0)
+
     }
 }
 
@@ -219,5 +803,57 @@ extension LoopDataManagerTests {
         }
 
         return BasalRateSchedule(dailyItems: items, timeZone: .utcTimeZone)!
+    }
+}
+
+extension LoopQuantity {
+    static func glucose(value: Double) -> LoopQuantity {
+        return .init(unit: .milligramsPerDeciliter, doubleValue: value)
+    }
+
+    static func carbs(value: Double) -> LoopQuantity {
+        return .init(unit: .gram, doubleValue: value)
+    }
+
+}
+
+extension LoopDataManager {
+    var eventualBG: Double? {
+        displayState.output?.predictedGlucose.last?.mgdl
+    }
+}
+
+extension StoredGlucoseSample {
+    static func from(fixture: FixtureGlucoseSample) -> StoredGlucoseSample {
+        return StoredGlucoseSample(
+            startDate: fixture.startDate,
+            quantity: LoopQuantity(unit: .milligramsPerDeciliter, doubleValue: fixture.mgdl),
+            isDisplayOnly: fixture.isDisplayOnly,
+            wasUserEntered: fixture.wasUserEntered
+        )
+    }
+}
+
+extension DoseEntry {
+    static func from(fixture: FixtureInsulinDose) -> DoseEntry {
+        return DoseEntry(
+            type: fixture.deliveryType == .bolus ? .bolus : .basal,
+            startDate: fixture.startDate,
+            endDate: fixture.endDate,
+            value: fixture.volume,
+            unit: .units,
+            doseId: nil
+        )
+    }
+}
+
+extension StoredCarbEntry {
+    static func from(fixture: FixtureCarbEntry) -> StoredCarbEntry {
+        return StoredCarbEntry(
+            startDate: fixture.startDate,
+            quantity: LoopQuantity(unit: .gram, doubleValue: fixture.grams),
+            foodType: fixture.foodType,
+            absorptionTime: fixture.absorptionTime
+        )
     }
 }

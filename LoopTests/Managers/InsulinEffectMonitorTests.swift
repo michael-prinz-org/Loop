@@ -27,7 +27,7 @@ final class InsulinEffectMonitorTests: XCTestCase {
         }
     }
 
-    private func input(readings: [InsulinEffectMonitorInput.Reading], counteraction rate: Double, insulinOnBoard: Double?, carbsOnBoard: Double, discrepancy: Double = 0, unitsPerPumpUnit: Double = 1) -> InsulinEffectMonitorInput {
+    private func input(readings: [InsulinEffectMonitorInput.Reading], counteraction rate: Double, insulinOnBoard: Double?, carbsOnBoard: Double, discrepancy: Double = 0) -> InsulinEffectMonitorInput {
         InsulinEffectMonitorInput(
             now: now,
             readings: readings,
@@ -36,8 +36,7 @@ final class InsulinEffectMonitorTests: XCTestCase {
             insulinOnBoard: insulinOnBoard,
             carbsOnBoard: carbsOnBoard,
             insulinSensitivity: 40,
-            carbRatio: 10,
-            unitsPerPumpUnit: unitsPerPumpUnit
+            carbRatio: 10
         )
     }
 
@@ -152,15 +151,15 @@ final class InsulinEffectMonitorTests: XCTestCase {
         XCTAssertEqual(result.level, .normal)
     }
 
-    func testInsulinThresholdIsInInternationalUnits() {
-        // 0.6 pump units of U200 = 1.2 IU, above the 1 IU minimum; the same pump units of U100 are below.
+    func testInsulinThreshold() {
+        // 1.2 U is above the 1 U minimum; 0.6 U is below.
         let values = Array(repeating: 123.0, count: 8) + [140, 158, 175]
-        let u200 = InsulinEffectMonitor.assess(input(readings: readings(values), counteraction: 0, insulinOnBoard: 0.6, carbsOnBoard: 0, unitsPerPumpUnit: 2), settings: settings)
-        XCTAssertTrue(u200.signals.contains(.fastRise))
-        XCTAssertEqual(u200.insulinOnBoard ?? 0, 1.2, accuracy: 0.001)
+        let above = InsulinEffectMonitor.assess(input(readings: readings(values), counteraction: 0, insulinOnBoard: 1.2, carbsOnBoard: 0), settings: settings)
+        XCTAssertTrue(above.signals.contains(.fastRise))
+        XCTAssertEqual(above.insulinOnBoard ?? 0, 1.2, accuracy: 0.001)
 
-        let u100 = InsulinEffectMonitor.assess(input(readings: readings(values), counteraction: 0, insulinOnBoard: 0.6, carbsOnBoard: 0), settings: settings)
-        XCTAssertFalse(u100.signals.contains(.fastRise))
+        let below = InsulinEffectMonitor.assess(input(readings: readings(values), counteraction: 0, insulinOnBoard: 0.6, carbsOnBoard: 0), settings: settings)
+        XCTAssertFalse(below.signals.contains(.fastRise))
     }
 
     func testLevelRisesOnlyAfterTwoEvaluations() {
@@ -227,13 +226,5 @@ final class InsulinEffectMonitorTests: XCTestCase {
 
         context.insulinEffectLevel = nil
         XCTAssertNil(WatchContext(rawValue: context.rawValue)?.insulinEffectLevel)
-    }
-
-    func testWatchContextCarriesInsulinConcentration() {
-        let context = WatchContext()
-        XCTAssertNil(WatchContext(rawValue: context.rawValue)?.insulinConcentrationLabel)
-
-        context.insulinConcentrationLabel = "U200"
-        XCTAssertEqual(WatchContext(rawValue: context.rawValue)?.insulinConcentrationLabel, "U200")
     }
 }

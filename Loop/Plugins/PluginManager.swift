@@ -11,6 +11,7 @@ import Foundation
 import LoopKit
 import LoopKitUI
 
+@MainActor
 class PluginManager {
     let pluginBundles: [Bundle]
 
@@ -27,6 +28,12 @@ class PluginManager {
                             log.debug("Found loop plugin: %{public}@", pluginURL.absoluteString)
                             bundles.append(bundle)
                         }
+                        
+                        // extensions are always instantiated
+                        if bundle.isLoopExtension {
+                            log.debug("Found loop extension: %{public}@", pluginURL.absoluteString)
+                            _ = try? bundle.loadAndInstantiateExtension()
+                        }
                     }
                 }
             } catch let error {
@@ -35,8 +42,6 @@ class PluginManager {
         }
         self.pluginBundles = bundles
     }
-
-    
 
     func getPumpManagerTypeByIdentifier(_ identifier: String) -> PumpManagerUI.Type? {
         for bundle in pluginBundles {
@@ -66,11 +71,19 @@ class PluginManager {
     var availablePumpManagers: [PumpManagerDescriptor] {
         pluginBundles.compactMap({ (bundle) -> PumpManagerDescriptor? in
             guard let title = bundle.object(forInfoDictionaryKey: LoopPluginBundleKey.pumpManagerDisplayName.rawValue) as? String,
-                let identifier = bundle.object(forInfoDictionaryKey: LoopPluginBundleKey.pumpManagerIdentifier.rawValue) as? String else {
-                    return nil
+                  let identifier = bundle.object(forInfoDictionaryKey: LoopPluginBundleKey.pumpManagerIdentifier.rawValue) as? String else {
+                return nil
             }
-
-            return PumpManagerDescriptor(identifier: identifier, localizedTitle: title)
+            
+            return PumpManagerDescriptor(
+                identifier: identifier,
+                localizedTitle: title,
+                subtitle: bundle.object(forInfoDictionaryKey: LoopPluginBundleKey.pluginSubtitle.rawValue) as? String,
+                manufacturer: bundle.object(
+                    forInfoDictionaryKey: LoopPluginBundleKey.deviceManufacturer.rawValue
+                ) as? String,
+                image: getPumpManagerTypeByIdentifier(identifier)?.pickerImage
+            )
         })
     }
     
@@ -102,11 +115,17 @@ class PluginManager {
     var availableCGMManagers: [CGMManagerDescriptor] {
         pluginBundles.compactMap({ (bundle) -> CGMManagerDescriptor? in
             guard let title = bundle.object(forInfoDictionaryKey: LoopPluginBundleKey.cgmManagerDisplayName.rawValue) as? String,
-                let identifier = bundle.object(forInfoDictionaryKey: LoopPluginBundleKey.cgmManagerIdentifier.rawValue) as? String else {
-                    return nil
+                  let identifier = bundle.object(forInfoDictionaryKey: LoopPluginBundleKey.cgmManagerIdentifier.rawValue) as? String else {
+                return nil
             }
-
-            return CGMManagerDescriptor(identifier: identifier, localizedTitle: title)
+            
+            return CGMManagerDescriptor(
+                identifier: identifier,
+                localizedTitle: title,
+                subtitle: bundle.object(forInfoDictionaryKey: LoopPluginBundleKey.pluginSubtitle.rawValue) as? String,
+                manufacturer: bundle.object(forInfoDictionaryKey: LoopPluginBundleKey.deviceManufacturer.rawValue) as? String,
+                image: getCGMManagerTypeByIdentifier(identifier)?.pickerImage
+            )
         })
     }
 
@@ -136,16 +155,31 @@ class PluginManager {
     }
 
     var availableServices: [ServiceDescriptor] {
-        return pluginBundles.compactMap({ (bundle) -> ServiceDescriptor? in
+        pluginBundles.compactMap({ (bundle) -> ServiceDescriptor? in
             guard let title = bundle.object(forInfoDictionaryKey: LoopPluginBundleKey.serviceDisplayName.rawValue) as? String,
-                let identifier = bundle.object(forInfoDictionaryKey: LoopPluginBundleKey.serviceIdentifier.rawValue) as? String else {
-                    return nil
+                  let identifier = bundle.object(forInfoDictionaryKey: LoopPluginBundleKey.serviceIdentifier.rawValue) as? String else {
+                return nil
             }
-
-            return ServiceDescriptor(identifier: identifier, localizedTitle: title)
+            
+            return ServiceDescriptor(
+                identifier: identifier,
+                localizedTitle: title,
+                subtitle: bundle.object(forInfoDictionaryKey: LoopPluginBundleKey.pluginSubtitle.rawValue) as? String,
+                category: bundle.object(forInfoDictionaryKey: LoopPluginBundleKey.serviceCategory.rawValue) as? String,
+                image: getServiceTypeByIdentifier(identifier)?.image
+            )
         })
     }
     
+    func pluginBundle(forIdentifier identifier: String) -> Bundle? {
+        let identifierKeys: [LoopPluginBundleKey] = [.pumpManagerIdentifier, .cgmManagerIdentifier, .serviceIdentifier]
+        return pluginBundles.first { bundle in
+            identifierKeys.contains { key in
+                (bundle.object(forInfoDictionaryKey: key.rawValue) as? String) == identifier
+            }
+        }
+    }
+
     func getStatefulPluginTypeByIdentifier(_ identifier: String) -> StatefulPluggable.Type? {
         for bundle in pluginBundles {
             if let name = bundle.object(forInfoDictionaryKey: LoopPluginBundleKey.statefulPluginIdentifier.rawValue) as? String, name == identifier {
@@ -248,4 +282,14 @@ extension Bundle {
     var isLoopExtension: Bool { object(forInfoDictionaryKey: LoopPluginBundleKey.extensionIdentifier.rawValue) as? String != nil }
 
     var isSimulator: Bool { object(forInfoDictionaryKey: LoopPluginBundleKey.pluginIsSimulator.rawValue) as? Bool == true }
+    
+    fileprivate func loadAndInstantiateExtension() throws -> NSObject? {
+        try loadAndReturnError()
+
+        guard let principalClass = principalClass as? NSObject.Type else {
+            return nil
+        }
+
+        return principalClass.init()
+    }
 }

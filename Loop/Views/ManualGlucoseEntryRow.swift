@@ -11,14 +11,13 @@ import SwiftUI
 import LoopKit
 import LoopKitUI
 import Combine
-import HealthKit
 
 struct ManualGlucoseEntryRow: View {
     @EnvironmentObject private var displayGlucosePreference: DisplayGlucosePreference
 
     @State private var valueText = ""
 
-    @Binding var quantity: HKQuantity?
+    @Binding var quantity: LoopQuantity?
 
     @State private var isManualGlucoseEntryRowVisible = false
 
@@ -40,17 +39,18 @@ struct ManualGlucoseEntryRow: View {
                     maxLength: 4,
                     doneButtonColor: .loopAccent
                 )
-                .onChange(of: valueText, perform: { value in
+                .onChange(of: valueText) {
                     if let manualGlucoseValue = displayGlucosePreference.formatter.numberFormatter.number(from: valueText)?.doubleValue {
-                        quantity = HKQuantity(unit: displayGlucosePreference.unit, doubleValue: manualGlucoseValue)
+                        quantity = LoopQuantity(unit: displayGlucosePreference.unit, doubleValue: manualGlucoseValue)
                     } else {
                         quantity = nil
                     }
-                })
-                .onChange(of: displayGlucosePreference.unit, perform: { value in
+                }
+                .onChange(of: displayGlucosePreference.unit) {
                     unitsChanged()
-                })
-
+                }
+                .accessibilityIdentifier("textField_FingerstickGlucose")
+                
                 Text(displayGlucosePreference.formatter.localizedUnitStringWithPlurality())
                     .foregroundColor(Color(.secondaryLabel))
             }

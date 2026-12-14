@@ -7,9 +7,9 @@
 //
 
 import Combine
-import HealthKit
 import SwiftUI
 import LoopKit
+import LoopCore
 import LoopKitUI
 import LoopUI
 
@@ -23,6 +23,7 @@ struct BolusEntryView: View {
     @ObservedObject var viewModel: BolusEntryViewModel
 
     @State private var enteredBolusString = ""
+
     @State private var isInteractingWithChart = false
     @State private var editedBolusAmount = false
 
@@ -33,44 +34,49 @@ struct BolusEntryView: View {
     }
 
     var body: some View {
-        GeometryReader { geometry in
-            VStack(spacing: 0) {
-                List {
-                    self.chartSection
-                    self.summarySection
-                }
-                .insetGroupedListStyle()
-                
+        VStack(spacing: 0) {
+            List {
+                self.chartSection
+                self.summarySection
             }
-            .navigationBarTitle(self.title)
-            .supportedInterfaceOrientations(.portrait)
-            .alert(item: self.$viewModel.activeAlert, content: self.alert(for:))
-            .onReceive(self.viewModel.$recommendedBolus) { recommendation in
-                // If the recommendation changes, and the user has not edited the bolus amount, update the bolus amount
-                let amount = recommendation?.doubleValue(for: .internationalUnit()) ?? 0
-                if !editedBolusAmount {
-                    var newEnteredBolusString: String
-                    if amount == 0 {
-                        newEnteredBolusString = ""
-                    } else {
-                        newEnteredBolusString = viewModel.formatBolusAmount(amount)
-                    }
-                    enteredBolusStringBinding.wrappedValue = newEnteredBolusString
-                }
-            }
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                if bolusFieldFocused {
-                    // Reserve space so the toolbar doesn’t overlap the field
-                    Color.clear.frame(height: accessoryClearance)
+            .padding(.top, -28)
+            .insetGroupedListStyle()
+        }
+        .navigationBarTitle(self.title)
+        .supportedInterfaceOrientations(.portrait)
+        .alert(item: self.$viewModel.activeAlert, content: self.alert(for:))
+        .onReceive(self.viewModel.$recommendedBolus) { recommendation in
+            // If the recommendation changes, and the user has not edited the bolus amount, update the bolus amount
+            let amount = recommendation?.doubleValue(for: .internationalUnit) ?? 0
+            if !editedBolusAmount {
+                var newEnteredBolusString: String
+                if amount == 0 {
+                    newEnteredBolusString = ""
                 } else {
-                    actionArea
+                    newEnteredBolusString = viewModel.formatBolusAmount(amount)
                 }
+                enteredBolusStringBinding.wrappedValue = newEnteredBolusString
+            } else {
+                // If the recommendation changes, and the user has edited the bolus amount, set the bolus amount to 0
+                enteredBolusStringBinding.wrappedValue = "0"
             }
         }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if bolusFieldFocused {
+                // Reserve space so the toolbar doesn't overlap the field
+                Color.clear.frame(height: accessoryClearance)
+            } else {
+                actionArea
+            }
+        }
+        .edgesIgnoringSafeArea(self.bolusFieldFocused ? [] : .bottom)
+        .task {
+            await self.viewModel.generateRecommendationAndStartObserving()
+        }
     }
-    
+
     private var title: Text {
-        if viewModel.potentialCarbEntry == nil {
+        if viewModel.carbEntryChange == nil {
             return Text("Bolus", comment: "Title for bolus entry screen")
         }
         return Text("Meal Bolus", comment: "Title for bolus entry screen when also entering carbs")
@@ -80,7 +86,7 @@ struct BolusEntryView: View {
         Section {
             VStack(spacing: 8) {
                 HStack(spacing: 0) {
-                    activeCarbsLabel
+                    activeCarbsLabel.accessibilityIdentifier("text_ActiveCarbs")
                     Spacer(minLength: 8)
                     activeInsulinLabel
                 }
@@ -122,6 +128,14 @@ struct BolusEntryView: View {
             }
             .padding(.top, 12)
             .padding(.bottom, 8)
+        } header: {
+            if let scheduleOverride = viewModel.scheduleOverride ?? viewModel.preMealOverride {
+                ActivePresetBanner(override: scheduleOverride)
+                    .listRowInsets(EdgeInsets(top: 30, leading: 0, bottom: 12, trailing: 0))
+                    .padding(.horizontal, -20)
+                    .padding(.bottom, 8)
+                    .textCase(nil)
+            }
         }
     }
 
@@ -130,16 +144,16 @@ struct BolusEntryView: View {
         LabeledQuantity(
             label: Text("Active Carbs", comment: "Title describing quantity of still-absorbing carbohydrates"),
             quantity: viewModel.activeCarbs,
-            unit: .gram()
+            unit: .gram
         )
     }
-    
+
     @ViewBuilder
     private var activeInsulinLabel: some View {
         LabeledQuantity(
             label: Text("Active Insulin", comment: "Title describing quantity of still-absorbing insulin"),
             quantity: viewModel.activeInsulin,
-            unit: .internationalUnit(),
+            unit: .internationalUnit,
             maxFractionDigits: 2
         )
     }
@@ -158,40 +172,62 @@ struct BolusEntryView: View {
         )
     }
 
+    @State private var expandedPresetSummary: Bool = false
+
     private var summarySection: some View {
         Section {
             VStack(spacing: 16) {
-                HStack {
-                    titleText
-                        .bold()
-                    Spacer()
-                    InsulinConcentrationBadge()
+                titleText
+                    .bold()
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                if (viewModel.scheduleOverride ?? viewModel.preMealOverride) != nil, let presetEffectedRecommendation = viewModel.presetEffectedRecommendation, presetEffectedRecommendation.showPredictionDifference {
+                    HStack(alignment: .top, spacing: 12) {
+                        Text(Image(systemName: "info.circle"))
+                            .foregroundStyle(Color.accentColor)
+
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("Recommended bolus adjusted due to preset")
+                                .frame(maxWidth: .infinity, alignment: .leading)
+
+                            if expandedPresetSummary, let differenceString = presetEffectedRecommendation.differenceString, let originalAmountString = presetEffectedRecommendation.originalAmountString {
+                                Text("This reflects a \(differenceString) \(presetEffectedRecommendation.direction) from the original \(originalAmountString) due to preset adjustments.")
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .font(.subheadline)
+
+                        Text(Image(systemName: "chevron.up"))
+                            .foregroundStyle(.secondary)
+                            .rotationEffect(.degrees(expandedPresetSummary ? 180 : 0))
+                    }
+                    .onTapGesture {
+                        expandedPresetSummary.toggle()
+                    }
                 }
 
                 if viewModel.isManualGlucoseEntryEnabled {
                     ManualGlucoseEntryRow(quantity: $viewModel.manualGlucoseQuantity)
-                } else if viewModel.potentialCarbEntry != nil {
+                } else if viewModel.carbEntryChange != nil {
                     potentialCarbEntryRow
                 } else {
                     recommendedBolusRow
                 }
             }
             .padding(.top, 8)
-            
-            if viewModel.isManualGlucoseEntryEnabled && viewModel.potentialCarbEntry != nil {
+
+            if viewModel.isManualGlucoseEntryEnabled && viewModel.carbEntryChange != nil {
                 potentialCarbEntryRow
             }
 
-            if viewModel.isManualGlucoseEntryEnabled || viewModel.potentialCarbEntry != nil {
+            if viewModel.isManualGlucoseEntryEnabled || viewModel.carbEntryChange != nil {
                 recommendedBolusRow
             }
-
-            dynamicISFRow
 
             bolusEntryRow
         }
     }
-    
+
     private var titleText: Text {
         return Text("Bolus Summary", comment: "Title for card displaying carb entry and bolus recommendation")
     }
@@ -227,32 +263,11 @@ struct BolusEntryView: View {
                 Text(viewModel.recommendedBolusString)
                     .font(.title)
                     .foregroundColor(Color(.label))
+                    .accessibilityIdentifier("staticText_RecommendedBolus")
                 bolusUnitsLabel
             }
         }
         .accessibilityElement(children: .combine)
-    }
-
-    @ViewBuilder
-    private var dynamicISFRow: some View {
-        if let value = viewModel.dynamicISF {
-            let formatter = QuantityFormatter(for: displayGlucosePreference.unit)
-            let format = { (sensitivity: Double) in
-                formatter.string(from: HKQuantity(unit: .milligramsPerDeciliter, doubleValue: sensitivity), includeUnit: false) ?? ""
-            }
-            let dynamic = format(value.sensitivity)
-            let profile = format(value.profileSensitivity)
-            if dynamic != profile {
-                HStack {
-                    Text("Dynamic ISF", comment: "Label for the dynamic insulin sensitivity row on bolus screen")
-                    Spacer()
-                    Text(String(format: NSLocalizedString("%1$@ (profile %2$@) %3$@", comment: "Dynamic insulin sensitivity with the profile's value and the unit (1: dynamic, 2: profile, 3: unit)"),
-                                dynamic, profile, QuantityFormatter(for: displayGlucosePreference.unit.unitDivided(by: .internationalUnit())).localizedUnitStringWithPlurality()))
-                        .foregroundColor(Color(.secondaryLabel))
-                }
-                .accessibilityElement(children: .combine)
-            }
-        }
     }
 
     private func didBeginEditing() {
@@ -265,7 +280,6 @@ struct BolusEntryView: View {
     private var bolusEntryRow: some View {
         HStack {
             Text("Bolus", comment: "Label for bolus entry row on bolus screen")
-            InsulinConcentrationBadge()
             Spacer()
             HStack(alignment: .firstTextBaseline) {
                 TextField(viewModel.formatBolusAmount(0.0), text: enteredBolusStringBinding)
@@ -276,12 +290,12 @@ struct BolusEntryView: View {
                     .multilineTextAlignment(.trailing)
                     .foregroundColor(.loopAccent)
                     .focused($bolusFieldFocused)
-                    .onChange(of: bolusFieldFocused) { focused in
+                    .onChange(of: bolusFieldFocused) { oldValue, focused in
                         if focused {
                             didBeginEditing()
                         }
                     }
-                    .onChange(of: enteredBolusString) { newValue in
+                    .onChange(of: enteredBolusString) { oldValue, newValue in
                         if newValue.count > 5 {
                             enteredBolusString = String(newValue.prefix(5))
                             viewModel.updateEnteredBolus(enteredBolusString)
@@ -295,12 +309,12 @@ struct BolusEntryView: View {
                     }
                 bolusUnitsLabel
             }
+            .accessibilityIdentifier("textField_Bolus")
         }
-        .accessibilityElement(children: .combine)
     }
 
     private var bolusUnitsLabel: some View {
-        Text(QuantityFormatter(for: .internationalUnit()).localizedUnitStringWithPlurality())
+        Text(QuantityFormatter(for: .internationalUnit).localizedUnitStringWithPlurality())
             .foregroundColor(Color(.secondaryLabel))
     }
 
@@ -326,7 +340,6 @@ struct BolusEntryView: View {
                 enterManualGlucoseButton
                     .transition(AnyTransition.opacity.combined(with: .move(edge: .bottom)))
             }
-
             actionButton
         }
         .padding(.bottom) // FIXME: unnecessary on iPhone 8 size devices
@@ -364,7 +377,7 @@ struct BolusEntryView: View {
             )
         }
     }
-            
+
     private var enterManualGlucoseButton: some View {
         Button(
             action: {
@@ -376,6 +389,7 @@ struct BolusEntryView: View {
         )
         .buttonStyle(ActionButtonStyle(viewModel.primaryButton == .manualGlucoseEntry ? .primary : .secondary))
         .padding([.top, .horizontal])
+        .accessibilityIdentifier("button_EnterFingerstickGlucose")
     }
 
     private var actionButton: some View {
@@ -407,6 +421,7 @@ struct BolusEntryView: View {
         .buttonStyle(ActionButtonStyle(viewModel.primaryButton == .actionButton ? .primary : .secondary))
         .disabled(viewModel.enacting)
         .padding()
+        .accessibilityIdentifier("button_bolusAction")
     }
 
     private func alert(for alert: BolusEntryViewModel.Alert) -> SwiftUI.Alert {
@@ -456,11 +471,6 @@ struct BolusEntryView: View {
                 title: Text("Unable to Save Manual Glucose Entry", comment: "Alert title for a manual glucose entry persistence error"),
                 message: Text("An error occurred while trying to save your manual glucose entry.", comment: "Alert message for a manual glucose entry persistence error")
             )
-        case .glucoseNoLongerStale:
-            return SwiftUI.Alert(
-                title: Text("Glucose Data Now Available", comment: "Alert title when glucose data returns while on bolus screen"),
-                message: Text("An updated bolus recommendation is available.", comment: "Alert message when glucose data returns while on bolus screen")
-            )
         case .forecastInfo:
             return SwiftUI.Alert(
                 title: Text("Forecasted Glucose", comment: "Title for forecast explanation modal on bolus view"),
@@ -472,8 +482,8 @@ struct BolusEntryView: View {
 
 struct LabeledQuantity: View {
     var label: Text
-    var quantity: HKQuantity?
-    var unit: HKUnit
+    var quantity: LoopQuantity?
+    var unit: LoopUnit
     var maxFractionDigits: Int?
 
     var body: some View {
@@ -491,9 +501,9 @@ struct LabeledQuantity: View {
 
     var valueText: Text {
         guard let quantity = quantity else {
-            return Text(verbatim: "– –")
+            return Text(verbatim: "- -")
         }
-        
+
         let formatter = QuantityFormatter(for: unit)
 
         if let maxFractionDigits = maxFractionDigits {
@@ -506,34 +516,5 @@ struct LabeledQuantity: View {
         }
 
         return Text(string)
-    }
-}
-
-struct LabelBackground: ViewModifier {
-    func body(content: Content) -> some View {
-        content
-            .padding(.horizontal, 8)
-            .padding(.vertical, 4)
-            .background(
-                RoundedRectangle(cornerRadius: 5, style: .continuous)
-                    .fill(Color(.systemGray6))
-            )
-    }
-}
-
-/// "U200" capsule for concentrated insulin, by default that of the active profile; nothing for U100.
-struct InsulinConcentrationBadge: View {
-    var concentration = TherapyProfile.activeProfile()?.concentration ?? .u100
-
-    var body: some View {
-        if concentration != .u100 {
-            Text(concentration.label)
-                .font(.caption.bold())
-                .foregroundColor(.white)
-                .padding(.horizontal, 6)
-                .padding(.vertical, 2)
-                .background(Capsule().fill(Color.orange))
-                .accessibilityLabel(String(format: NSLocalizedString("%@ insulin", comment: "Accessibility label of the insulin concentration badge (1: e.g. U200)"), concentration.label))
-        }
     }
 }

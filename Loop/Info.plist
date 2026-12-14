@@ -48,6 +48,9 @@
 	<key>LSApplicationQueriesSchemes</key>
 	<array>
 		<string>dexcomg6</string>
+		<string>dexcomg7</string>
+		<string>dexcomoneplus</string>
+		<string>stelo</string>
 		<string>dexcomcgm</string>
 		<string>dexcomshare</string>
 	</array>
@@ -55,6 +58,8 @@
 	<true/>
 	<key>LoopLocalCacheDurationDays</key>
 	<string>$(LOOP_LOCAL_CACHE_DURATION_DAYS)</string>
+	<key>NSAlarmKitUsageDescription</key>
+	<string>The app uses alarms to alert you to urgent glucose conditions even when your phone is silenced or in Focus.</string>
 	<key>NFCReaderUsageDescription</key>
 	<string>The app uses NFC to pair with diabetes devices.</string>
 	<key>NSBluetoothAlwaysUsageDescription</key>
@@ -66,7 +71,7 @@
 	<key>NSFaceIDUsageDescription</key>
 	<string>Face ID is used to authenticate insulin bolus and to save changes to therapy settings.</string>
 	<key>NSHealthShareUsageDescription</key>
-	<string>Meal data from the Health database is used to determine glucose effects. Glucose data from the Health database is used for graphing and momentum calculation. Sleep data from the Health database is used to optimize delivery of Apple Watch complication updates during the time you are awake.</string>
+	<string>Meal data from the Health database is used to determine glucose effects. Glucose data from the Health database is used for graphing and momentum calculation. Sleep data from the Health database is used to optimize delivery of Apple Watch complication updates during the time you are awake. If you turn on exercise data, workouts, heart rate, steps and other activity data are shared with connected services that accept them, and in a future version will be used to learn how activity affects your glucose.</string>
 	<key>NSHealthUpdateUsageDescription</key>
 	<string>Carbohydrate meal data entered in the app and on the watch is stored in the Health database. Glucose data retrieved from the CGM is stored securely in HealthKit.</string>
 	<key>NSSiriUsageDescription</key>

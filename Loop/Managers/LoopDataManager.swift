@@ -8,145 +8,167 @@
 
 import Foundation
 import Combine
-import HealthKit
 import LoopKit
+import LoopAlgorithm
+import LoopKitUI
 import LoopCore
 import WidgetKit
 
-protocol PresetActivationObserver: AnyObject {
-    func presetActivated(context: TemporaryScheduleOverride.Context, duration: TemporaryScheduleOverride.Duration)
-    func presetDeactivated(context: TemporaryScheduleOverride.Context)
+
+protocol DosingManagerDelegate {
+    func didMakeDosingDecision(_ decision: StoredDosingDecision)
 }
 
-final class LoopDataManager {
-    enum LoopUpdateContext: Int {
-        case insulin
-        case carbs
-        case glucose
-        case preferences
-        case loopFinished
+enum LoopUpdateContext: Int {
+    case insulin
+    case carbs
+    case glucose
+    case preferences
+    case forecast
+}
+
+@MainActor
+final class LoopDataManager: ObservableObject {
+    nonisolated static let LoopUpdateContextKey = "com.loudnate.Loop.LoopDataManager.LoopUpdateContext"
+
+    // Represents the current state of the loop algorithm for display
+    var displayState = AlgorithmDisplayState()
+
+    // Display state convenience accessors
+    var predictedGlucose: [PredictedGlucoseValue]? {
+        displayState.output?.predictedGlucose.map(\.loopKit)
     }
 
-    let loopLock = UnfairLock()
+    var tempBasalRecommendation: TempBasalRecommendation? {
+        displayState.output?.recommendation?.automatic?.basalAdjustment.loopKit
+    }
 
-    static let LoopUpdateContextKey = "com.loudnate.Loop.LoopDataManager.LoopUpdateContext"
+    var automaticBolusRecommendation: Double? {
+        displayState.output?.recommendation?.automatic?.bolusUnits
+    }
 
-    private let carbStore: CarbStoreProtocol
-    
-    private let mealDetectionManager: MealDetectionManager
+    var automaticRecommendation: AutomaticDoseRecommendation? {
+        displayState.output?.recommendation?.automatic?.loopKit
+    }
 
-    private let doseStore: DoseStoreProtocol
+    @Published private(set) var lastLoopCompleted: Date?
 
+    /// Display only: at reclaim the watch's last cycle seeds the phone's loop-recency clock.
+    /// Forward-only; dosing never reads it.
+    func seedLastLoopCompleted(fromWatch date: Date) {
+        guard (lastLoopCompleted ?? .distantPast) < date else { return }
+        lastLoopCompleted = date
+    }
+    /// Display only: whether delivered insulin is lowering glucose as expected. Nothing reads it for dosing.
+    private(set) var insulinEffectAssessment = InsulinEffectAssessment.unknown(at: .distantPast)
+
+    @Published private(set) var publishedMostRecentGlucoseDataDate: Date?
+    @Published private(set) var publishedMostRecentPumpDataDate: Date?
+    @Published private(set) var lastManualBolus: LastManualBolus?
+
+
+    var deliveryDelegate: DeliveryDelegate?
+
+    let analyticsServicesManager: AnalyticsServicesManager?
+    let carbStore: CarbStoreProtocol
+    let doseStore: DoseStoreProtocol
+    let temporaryPresetsManager: TemporaryPresetsManager
+    let settingsProvider: SettingsProvider
     let dosingDecisionStore: DosingDecisionStoreProtocol
+    let glucoseStore: GlucoseStoreProtocol
+    let crashRecoveryManager: CrashRecoveryManager
 
-    private let glucoseStore: GlucoseStoreProtocol
+    let logger = DiagnosticLog(category: "LoopDataManager")
 
-    let latestStoredSettingsProvider: LatestStoredSettingsProvider
-
-    weak var delegate: LoopDataManagerDelegate?
-
-    private let logger = DiagnosticLog(category: "LoopDataManager")
     private let widgetLog = DiagnosticLog(category: "LoopWidgets")
 
-    private let analyticsServicesManager: AnalyticsServicesManager
+    private let trustedTimeOffset: () async -> TimeInterval
 
-    private let trustedTimeOffset: () -> TimeInterval
+    private var now: Date { TestingDate.currentTestingDate() }
 
-    private let now: () -> Date
-
-    private let automaticDosingStatus: AutomaticDosingStatus
-
-    private let dynamicISFSettings: () -> DynamicISFSettings
-
-    private let dynamicISFDailyTotals: DynamicISFDailyTotalsStore
-
-    /// Replaces the TDD calculated from dose history, for tests.
-    private let dynamicISFTotalDailyDose: ((Date) -> DynamicISFTotalDailyDose?)?
-
-    lazy private var cancellables = Set<AnyCancellable>()
+    /// The dosing loop both apps run (`LoopCycle.swift`); this manager is its host on the phone.
+    private(set) lazy var cycle = LoopCycle(doseStore: doseStore, carbStore: carbStore, glucoseStore: glucoseStore,
+                                            dosingDecisionStore: dosingDecisionStore, settingsProvider: settingsProvider,
+                                            host: self, now: { TestingDate.currentTestingDate() })
 
     // References to registered notification center observers
     private var notificationObservers: [Any] = []
-    
     private var overrideIntentObserver: NSKeyValueObservation? = nil
 
-    var presetActivationObservers: [PresetActivationObserver] = []
+    var activeInsulin: InsulinValue? {
+        displayState.activeInsulin
+    }
+    var activeCarbs: CarbValue? {
+        displayState.activeCarbs
+    }
 
-    private var timeBasedDoseApplicationFactor: Double = 1.0
+    var latestGlucose: GlucoseSampleValue? {
+        displayState.input?.glucoseHistory.last
+    }
 
     private var insulinOnBoard: InsulinValue?
     
     private var liveActivityManager: LiveActivityManagerProxy?
+    var lastReservoirValue: ReservoirValue? {
+        doseStore.lastReservoirValue
+    }
 
-    deinit {
-        for observer in notificationObservers {
-            NotificationCenter.default.removeObserver(observer)
+
+    var carbAbsorptionModel: CarbAbsorptionModel
+
+
+    private(set) var volatilityBaseline: (value: Double?, date: Date)?
+
+    private(set) var dosingStrategySelectionEnabled: Bool
+
+    var usePositiveMomentumAndRCForManualBoluses: Bool
+
+    var automationHistory: [AutomationHistoryEntry] {
+        didSet {
+            UserDefaults.standard.automationHistory = automationHistory
         }
     }
 
+    lazy private var cancellables = Set<AnyCancellable>()
+
     init(
         lastLoopCompleted: Date?,
-        basalDeliveryState: PumpManagerStatus.BasalDeliveryState?,
-        settings: LoopSettings,
-        overrideHistory: TemporaryScheduleOverrideHistory,
-        analyticsServicesManager: AnalyticsServicesManager,
-        localCacheDuration: TimeInterval = .days(1),
+        temporaryPresetsManager: TemporaryPresetsManager,
+        settingsProvider: SettingsProvider,
         doseStore: DoseStoreProtocol,
         glucoseStore: GlucoseStoreProtocol,
         carbStore: CarbStoreProtocol,
+        crashRecoveryManager: CrashRecoveryManager,
         dosingDecisionStore: DosingDecisionStoreProtocol,
-        latestStoredSettingsProvider: LatestStoredSettingsProvider,
-        now: @escaping () -> Date = { Date() },
-        pumpInsulinType: InsulinType?,
-        automaticDosingStatus: AutomaticDosingStatus,
-        trustedTimeOffset: @escaping () -> TimeInterval,
-        dynamicISFSettings: @escaping () -> DynamicISFSettings = { UserDefaults.standard.dynamicISFSettings },
-        dynamicISFDailyTotals: DynamicISFDailyTotalsStore = DynamicISFDailyTotalsStore(),
-        dynamicISFTotalDailyDose: ((Date) -> DynamicISFTotalDailyDose?)? = nil
+        trustedTimeOffset: @escaping () async -> TimeInterval,
+        analyticsServicesManager: AnalyticsServicesManager?,
+        carbAbsorptionModel: CarbAbsorptionModel,
+        glucoseUnit: @escaping @MainActor () -> LoopUnit = { .milligramsPerDeciliter },
+        usePositiveMomentumAndRCForManualBoluses: Bool = true,
+        dosingStrategySelectionEnabled: Bool = true,
     ) {
-        self.analyticsServicesManager = analyticsServicesManager
-        self.dynamicISFSettings = dynamicISFSettings
-        self.dynamicISFDailyTotals = dynamicISFDailyTotals
-        self.dynamicISFTotalDailyDose = dynamicISFTotalDailyDose
-        self.lockedLastLoopCompleted = Locked(lastLoopCompleted)
-        self.lockedBasalDeliveryState = Locked(basalDeliveryState)
-        self.lockedSettings = Locked(settings)
-        self.dosingEnabled = settings.dosingEnabled
 
-        self.overrideHistory = overrideHistory
-
-        let absorptionTimes = LoopCoreConstants.defaultCarbAbsorptionTimes
-
-        self.overrideHistory.relevantTimeWindow = absorptionTimes.slow * 2
-
-        self.carbStore = carbStore
+        self.lastLoopCompleted = lastLoopCompleted
+        self.temporaryPresetsManager = temporaryPresetsManager
+        self.settingsProvider = settingsProvider
         self.doseStore = doseStore
         self.glucoseStore = glucoseStore
-
-        TherapyOptimizer.shared.configure(doseStore: doseStore, glucoseStore: glucoseStore, carbStore: carbStore)
-
+        self.carbStore = carbStore
+        self.crashRecoveryManager = crashRecoveryManager
         self.dosingDecisionStore = dosingDecisionStore
-
-        self.now = now
-
-        self.latestStoredSettingsProvider = latestStoredSettingsProvider
-        self.mealDetectionManager = MealDetectionManager(
-            carbRatioScheduleApplyingOverrideHistory: carbStore.carbRatioScheduleApplyingOverrideHistory,
-            insulinSensitivityScheduleApplyingOverrideHistory: carbStore.insulinSensitivityScheduleApplyingOverrideHistory,
-            maximumBolus: settings.maximumBolus
-        )
-        
-        self.lockedPumpInsulinType = Locked(pumpInsulinType)
-
-        self.automaticDosingStatus = automaticDosingStatus
-
         self.trustedTimeOffset = trustedTimeOffset
+        self.analyticsServicesManager = analyticsServicesManager
+        self.carbAbsorptionModel = carbAbsorptionModel
+        self.usePositiveMomentumAndRCForManualBoluses = usePositiveMomentumAndRCForManualBoluses
+        self.automationHistory = UserDefaults.standard.automationHistory
+        self.publishedMostRecentGlucoseDataDate = glucoseStore.latestGlucose?.startDate
+        self.dosingStrategySelectionEnabled = dosingStrategySelectionEnabled
+        self.publishedMostRecentPumpDataDate = mostRecentPumpDataDate
         
         if #available(iOS 16.2, *) {
             self.liveActivityManager = LiveActivityManager(
                 glucoseStore: self.glucoseStore,
-                doseStore: self.doseStore,
-                loopSettings: self.settings
+                glucoseUnit: glucoseUnit
             )
         }
 
@@ -161,26 +183,15 @@ final class LoopDataManager {
             }
             
             self?.logger.default("Override Intent: setting override named '%s'", String(describing: name))
-            self?.mutateSettings { settings in
-                if let oldPreset = settings.scheduleOverride {
-                    if let observers = self?.presetActivationObservers {
-                        for observer in observers {
-                            observer.presetDeactivated(context: oldPreset.context)
-                        }
-                    }
-                }
-                
-                settings.scheduleOverride = preset.createOverride(enactTrigger: .remote("Siri"))
-                if let observers = self?.presetActivationObservers {
-                    for observer in observers {
-                        observer.presetActivated(context: .preset(preset), duration: preset.duration)
-                    }
-                }
-                self?.liveActivityManager?.update(loopSettings: settings)
+            // TemporaryPresetsManager handles presetActivated/Deactivated observers automatically
+            self?.temporaryPresetsManager.scheduleOverride = preset.createOverride(enactTrigger: .remote("Siri"))
+            Task { @MainActor in
+                await self?.updateDisplayState()
             }
             // Remove the override from UserDefaults so we don't set it multiple times
             appGroup.intentExtensionOverrideToSet = nil
         })
+
 
         // Required for device settings in stored dosing decisions
         UIDevice.current.isBatteryMonitoringEnabled = true
@@ -192,13 +203,8 @@ final class LoopDataManager {
                 object: self.carbStore,
                 queue: nil
             ) { (note) -> Void in
-                self.dataAccessQueue.async {
-                    self.logger.default("Received notification of carb entries changing")
-
-                    self.carbEffect = nil
-                    self.carbsOnBoard = nil
-                    self.recentCarbEntries = nil
-                    self.remoteRecommendationNeedsUpdating = true
+                Task { @MainActor in
+                    await self.updateDisplayState()
                     self.notify(forChange: .carbs)
                 }
             },
@@ -207,27 +213,33 @@ final class LoopDataManager {
                 object: self.glucoseStore,
                 queue: nil
             ) { (note) in
-                self.dataAccessQueue.async {
-                    self.logger.default("Received notification of glucose samples changing")
-
-                    self.glucoseMomentumEffect = nil
-                    self.remoteRecommendationNeedsUpdating = true
-
+                Task { @MainActor in
+                    self.restartGlucoseValueStalenessTimer()
+                    await self.updateDisplayState()
                     self.notify(forChange: .glucose)
                 }
             },
             NotificationCenter.default.addObserver(
-                forName: nil,
+                forName: DoseStore.valuesDidChange,
                 object: self.doseStore,
                 queue: OperationQueue.main
             ) { (note) in
-                self.dataAccessQueue.async {
-                    self.logger.default("Received notification of dosing changing")
-
-                    self.clearCachedInsulinEffects()
-                    self.remoteRecommendationNeedsUpdating = true
-
+                Task { @MainActor in
+                    await self.updateDisplayState()
                     self.notify(forChange: .insulin)
+                }
+            },
+            NotificationCenter.default.addObserver(
+                forName: .LoopDataUpdated,
+                object: nil,
+                queue: nil
+            ) { (note) in
+                let context = note.userInfo?[LoopDataManager.LoopUpdateContextKey] as! LoopUpdateContext.RawValue
+                if case .preferences = LoopUpdateContext(rawValue: context) {
+                    Task { @MainActor in
+                        await self.updateDisplayState()
+                        self.notify(forChange: .forecast)
+                    }
                 }
             }
         ]
@@ -235,278 +247,38 @@ final class LoopDataManager {
         // Turn off preMeal when going into closed loop off mode
         // Cancel any active temp basal when going into closed loop off mode
         // The dispatch is necessary in case this is coming from a didSet already on the settings struct.
-        self.automaticDosingStatus.$automaticDosingEnabled
-            .removeDuplicates()
-            .dropFirst()
-            .receive(on: DispatchQueue.main)
-            .sink { if !$0 {
-                self.mutateSettings { settings in
-                    settings.clearOverride(matching: .preMeal)
+        
+        withObservationTracking(of: settingsProvider.dosingEnabled) { [weak self] enabled in
+            if let self, self.automationHistory.last?.enabled != enabled {
+                self.automationHistory.append(AutomationHistoryEntry(startDate: self.now, enabled: enabled))
+
+                // Clean up entries older than 36 hours; we should not be interpolating basal data before then.
+                let now = now
+                self.automationHistory = self.automationHistory.filter({ entry in
+                    now.timeIntervalSince(entry.startDate) < .hours(36)
+                })
+
+                Task {
+                    await self.updateDisplayState()
                 }
-                self.cancelActiveTempBasal(for: .automaticDosingDisabled)
-            } }
-            .store(in: &cancellables)
-    }
+            }
 
-    /// Loop-related settings
-
-    private var lockedSettings: Locked<LoopSettings>
-
-    var settings: LoopSettings {
-        lockedSettings.value
-    }
-
-    func mutateSettings(_ changes: (_ settings: inout LoopSettings) -> Void) {
-        var oldValue: LoopSettings!
-        let newValue = lockedSettings.mutate { settings in
-            oldValue = settings
-            changes(&settings)
-        }
-
-        guard oldValue != newValue else {
-            return
-        }
-
-        var invalidateCachedEffects = false
-
-        dosingEnabled = newValue.dosingEnabled
-
-        if newValue.preMealOverride != oldValue.preMealOverride {
-            // The prediction isn't actually invalid, but a target range change requires recomputing recommended doses
-            predictedGlucose = nil
-            
-            self.liveActivityManager?.update(loopSettings: newValue)
-        }
-
-        if newValue.scheduleOverride != oldValue.scheduleOverride {
-            overrideHistory.recordOverride(settings.scheduleOverride)
-
-            if let oldPreset = oldValue.scheduleOverride {
-                for observer in self.presetActivationObservers {
-                    observer.presetDeactivated(context: oldPreset.context)
+            if !enabled {
+                temporaryPresetsManager.endPreMealOverride()
+                Task {
+                    try? await self?.cancelActiveTempBasal(for: .automaticDosingDisabled)
                 }
-                self.liveActivityManager?.update(loopSettings: newValue)
-            }
-            if let newPreset = newValue.scheduleOverride {
-                for observer in self.presetActivationObservers {
-                    observer.presetActivated(context: newPreset.context, duration: newPreset.duration)
-                }
-                
-                self.liveActivityManager?.update(loopSettings: newValue)
-            }
-
-            // Invalidate cached effects affected by the override
-            invalidateCachedEffects = true
-            
-            // Update the affected schedules
-            mealDetectionManager.carbRatioScheduleApplyingOverrideHistory = carbRatioScheduleApplyingOverrideHistory
-            mealDetectionManager.insulinSensitivityScheduleApplyingOverrideHistory = insulinSensitivityScheduleApplyingOverrideHistory
-        }
-
-        if newValue.insulinSensitivitySchedule != oldValue.insulinSensitivitySchedule {
-            carbStore.insulinSensitivitySchedule = newValue.insulinSensitivitySchedule
-            doseStore.insulinSensitivitySchedule = newValue.insulinSensitivitySchedule
-            mealDetectionManager.insulinSensitivityScheduleApplyingOverrideHistory = insulinSensitivityScheduleApplyingOverrideHistory
-            invalidateCachedEffects = true
-            analyticsServicesManager.didChangeInsulinSensitivitySchedule()
-        }
-
-        if newValue.basalRateSchedule != oldValue.basalRateSchedule {
-            doseStore.basalProfile = newValue.basalRateSchedule
-
-            if let newValue = newValue.basalRateSchedule, let oldValue = oldValue.basalRateSchedule, newValue.items != oldValue.items {
-                analyticsServicesManager.didChangeBasalRateSchedule()
             }
         }
-
-        if newValue.carbRatioSchedule != oldValue.carbRatioSchedule {
-            carbStore.carbRatioSchedule = newValue.carbRatioSchedule
-            mealDetectionManager.carbRatioScheduleApplyingOverrideHistory = carbRatioScheduleApplyingOverrideHistory
-            invalidateCachedEffects = true
-            analyticsServicesManager.didChangeCarbRatioSchedule()
-        }
-
-        if newValue.defaultRapidActingModel != oldValue.defaultRapidActingModel {
-            if FeatureFlags.adultChildInsulinModelSelectionEnabled {
-                doseStore.insulinModelProvider = PresetInsulinModelProvider(defaultRapidActingModel: newValue.defaultRapidActingModel)
-            } else {
-                doseStore.insulinModelProvider = PresetInsulinModelProvider(defaultRapidActingModel: nil)
-            }
-            invalidateCachedEffects = true
-            analyticsServicesManager.didChangeInsulinModel()
-        }
-
-        if newValue.maximumBolus != oldValue.maximumBolus {
-            mealDetectionManager.maximumBolus = newValue.maximumBolus
-        }
-
-        if invalidateCachedEffects {
-            dataAccessQueue.async {
-                // Invalidate cached effects based on this schedule
-                self.carbEffect = nil
-                self.carbsOnBoard = nil
-                self.clearCachedInsulinEffects()
-            }
-        }
-
-        notify(forChange: .preferences)
-        analyticsServicesManager.didChangeLoopSettings(from: oldValue, to: newValue)
     }
-
-    @Published private(set) var dosingEnabled: Bool
-
-    let overrideHistory: TemporaryScheduleOverrideHistory
 
     // MARK: - Calculation state
+    // Note: settings are now accessed via settingsProvider.settings (StoredSettings)
+    // and overrides via temporaryPresetsManager. DIY's lockedSettings/mutateSettings
+    // were removed as part of the Swift Concurrency migration.
 
     fileprivate let dataAccessQueue: DispatchQueue = DispatchQueue(label: "com.loudnate.Naterade.LoopDataManager.dataAccessQueue", qos: .utility)
 
-    private var carbEffect: [GlucoseEffect]? {
-        didSet {
-            predictedGlucose = nil
-
-            // Carb data may be back-dated, so re-calculate the retrospective glucose.
-            retrospectiveGlucoseDiscrepancies = nil
-        }
-    }
-
-    private var insulinEffect: [GlucoseEffect]?
-
-    private var insulinEffectIncludingPendingInsulin: [GlucoseEffect]? {
-        didSet {
-            predictedGlucoseIncludingPendingInsulin = nil
-        }
-    }
-
-    private var glucoseMomentumEffect: [GlucoseEffect]? {
-        didSet {
-            predictedGlucose = nil
-        }
-    }
-
-    private var retrospectiveGlucoseEffect: [GlucoseEffect] = [] {
-        didSet {
-            predictedGlucose = nil
-        }
-    }
-
-    /// When combining retrospective glucose discrepancies, extend the window slightly as a buffer.
-    private let retrospectiveCorrectionGroupingIntervalMultiplier = 1.01
-
-    private var retrospectiveGlucoseDiscrepancies: [GlucoseEffect]? {
-        didSet {
-            retrospectiveGlucoseDiscrepanciesSummed = retrospectiveGlucoseDiscrepancies?.combinedSums(of: LoopMath.retrospectiveCorrectionGroupingInterval * retrospectiveCorrectionGroupingIntervalMultiplier)
-        }
-    }
-
-    private var retrospectiveGlucoseDiscrepanciesSummed: [GlucoseChange]?
-    
-    private var suspendInsulinDeliveryEffect: [GlucoseEffect] = []
-
-    fileprivate var predictedGlucose: [PredictedGlucoseValue]? {
-        didSet {
-            recommendedAutomaticDose = nil
-            predictedGlucoseIncludingPendingInsulin = nil
-        }
-    }
-
-    fileprivate var predictedGlucoseIncludingPendingInsulin: [PredictedGlucoseValue]?
-
-    private var recentCarbEntries: [StoredCarbEntry]?
-
-    fileprivate var recommendedAutomaticDose: (recommendation: AutomaticDoseRecommendation, date: Date)?
-
-    fileprivate var carbsOnBoard: CarbValue?
-
-    var basalDeliveryState: PumpManagerStatus.BasalDeliveryState? {
-        get {
-            return lockedBasalDeliveryState.value
-        }
-        set {
-            self.logger.debug("Updating basalDeliveryState to %{public}@", String(describing: newValue))
-            lockedBasalDeliveryState.value = newValue
-        }
-    }
-    private let lockedBasalDeliveryState: Locked<PumpManagerStatus.BasalDeliveryState?>
-    
-    var pumpInsulinType: InsulinType? {
-        get {
-            return lockedPumpInsulinType.value
-        }
-        set {
-            lockedPumpInsulinType.value = newValue
-        }
-    }
-    private let lockedPumpInsulinType: Locked<InsulinType?>
-
-    fileprivate var lastRequestedBolus: DoseEntry?
-
-    /// The last date at which a loop completed, from prediction to dose (if dosing is enabled)
-    var lastLoopCompleted: Date? {
-        get {
-            return lockedLastLoopCompleted.value
-        }
-        set {
-            lockedLastLoopCompleted.value = newValue
-        }
-    }
-    private let lockedLastLoopCompleted: Locked<Date?>
-
-    /// Evaluated once per loop cycle; the status screen and the watch read this.
-    var insulinEffectAssessment: InsulinEffectAssessment {
-        lockedInsulinEffectAssessment.value
-    }
-    private let lockedInsulinEffectAssessment = Locked(InsulinEffectAssessment.unknown(at: .distantPast))
-
-    fileprivate var lastLoopError: LoopError?
-
-    /// A timeline of average velocity of glucose change counteracting predicted insulin effects
-    fileprivate var insulinCounteractionEffects: [GlucoseEffectVelocity] = [] {
-        didSet {
-            carbEffect = nil
-            carbsOnBoard = nil
-        }
-    }
-
-    // Confined to dataAccessQueue
-    private var lastIntegralRetrospectiveCorrectionEnabled: Bool?
-    private var cachedRetrospectiveCorrection: RetrospectiveCorrection?
-
-    /// What the Dynamic ISF context was built from; any change rebuilds it. Override and ISF changes clear the insulin effects,
-    /// which rebuilds it too (the override-adjusted schedule itself shifts with time).
-    private struct DynamicISFInputs: Equatable {
-        var configuration: DynamicISFConfiguration
-        var latestGlucoseDate: Date
-        var correctionRange: GlucoseRangeSchedule
-        var dailyTotals: [DynamicISFDailyTotal]
-    }
-
-    // Confined to dataAccessQueue; nil while Dynamic ISF is inactive.
-    private var dynamicISFContext: DynamicISFContext?
-    private var dynamicISFInputs: DynamicISFInputs?
-    private var lastActiveDynamicISFConfiguration: DynamicISFConfiguration?
-    private var lastDynamicISFDailyTotalsAttempt: Date?
-
-    var retrospectiveCorrection: RetrospectiveCorrection {
-        let currentIntegralRetrospectiveCorrectionEnabled = UserDefaults.standard.integralRetrospectiveCorrectionEnabled
-        
-        if lastIntegralRetrospectiveCorrectionEnabled != currentIntegralRetrospectiveCorrectionEnabled || cachedRetrospectiveCorrection == nil {
-            lastIntegralRetrospectiveCorrectionEnabled = currentIntegralRetrospectiveCorrectionEnabled
-            if currentIntegralRetrospectiveCorrectionEnabled {
-                cachedRetrospectiveCorrection = IntegralRetrospectiveCorrection(effectDuration: LoopMath.retrospectiveCorrectionEffectDuration)
-            } else {
-                cachedRetrospectiveCorrection = StandardRetrospectiveCorrection(effectDuration: LoopMath.retrospectiveCorrectionEffectDuration)
-            }
-        }
-        
-        return cachedRetrospectiveCorrection!
-    }
-    
-    func clearCachedInsulinEffects() {
-        insulinEffect = nil
-        insulinEffectIncludingPendingInsulin = nil
-        predictedGlucose = nil
-    }
 
     // MARK: - Background task management
 
@@ -526,103 +298,356 @@ final class LoopDataManager {
         }
     }
 
-    private func loopDidComplete(date: Date, dosingDecision: StoredDosingDecision, duration: TimeInterval) {
-        logger.default("Loop completed successfully.")
-        lastLoopCompleted = date
-        analyticsServicesManager.loopDidSucceed(duration)
-        dosingDecisionStore.storeDosingDecision(dosingDecision) {}
+    func insulinModel(for type: InsulinType?) -> InsulinModel {
+        switch type {
+        case .fiasp:
+            return ExponentialInsulinModelPreset.fiasp
+        case .lyumjev:
+            return ExponentialInsulinModelPreset.lyumjev
+        case .afrezza:
+            return ExponentialInsulinModelPreset.afrezza
+        default:
+            return settings.defaultRapidActingModel?.presetForRapidActingInsulin?.model ?? ExponentialInsulinModelPreset.rapidActingAdult
+        }
+    }
 
-        NotificationCenter.default.post(name: .LoopCompleted, object: self)
-        TherapyOptimizer.shared.loopDidComplete(overrides: overrideHistory.getEvents())
+    func fetchData(
+        for baseTime: Date? = nil,
+        presumePresetEndingNow: Bool = false,
+        ensureDosingCoverageStart: Date? = nil,
+        ensureCarbCoverageStart: Date? = nil,
+        projectOngoingDoses: Bool = false
+    ) async throws -> StoredDataAlgorithmInput {
+        try await cycle.fetchData(for: baseTime, presumePresetEndingNow: presumePresetEndingNow,
+                                  ensureDosingCoverageStart: ensureDosingCoverageStart, ensureCarbCoverageStart: ensureCarbCoverageStart,
+                                  projectOngoingDoses: projectOngoingDoses)
+    }
+
+    var enabledAlgorithmExperiments: Set<ExperimentOption> {
+        var experiments: Set<ExperimentOption> = []
+        if UserDefaults.standard.integralRetrospectiveCorrectionEnabled {
+            experiments.insert(.integralRetrospectiveCorrection)
+        }
+        if UserDefaults.standard.glucoseBasedApplicationFactorEnabled {
+            experiments.insert(.glucoseBasedApplicationFactor)
+        }
+        if UserDefaults.standard.guardAndRunwayEnabled {
+            experiments.insert(.guardAndRunway)
+        }
+        if UserDefaults.standard.slowRetrospectiveCorrectionEnabled {
+            experiments.insert(.slowRetrospectiveCorrection)
+        }
+        return experiments
+    }
+
+    func loopingReEnabled() async {
+        await updateDisplayState()
+        self.notify(forChange: .forecast)
+    }
+
+    private var displayUpdateTask: Task<Void, Never>?
+    private var displayUpdateRequests = 0
+    private var displayUpdatesCompleted = 0
+    private var displayUpdateForcePending = false
+
+    /// Requests that arrive while an update runs share the next one, which starts after them all,
+    /// so a burst of store notifications runs the algorithm twice rather than once per notification.
+    func updateDisplayState(forceStoreRemoteRecommendation: Bool = false) async {
+        displayUpdateRequests += 1
+        let request = displayUpdateRequests
+        displayUpdateForcePending = displayUpdateForcePending || forceStoreRemoteRecommendation
+
+        while displayUpdatesCompleted < request {
+            if let running = displayUpdateTask {
+                await running.value
+                continue
+            }
+            let covers = displayUpdateRequests
+            let force = displayUpdateForcePending
+            displayUpdateForcePending = false
+            let task = Task { @MainActor in
+                await self.refreshDisplayState(forceStoreRemoteRecommendation: force)
+                self.displayUpdatesCompleted = covers
+                self.displayUpdateTask = nil
+            }
+            displayUpdateTask = task
+            await task.value
+        }
+    }
+
+    private func refreshDisplayState(forceStoreRemoteRecommendation: Bool) async {
+        let newState = await cycle.displayState()
+        if let input = newState.input {
+            let lastManualBolusVisibilityWindowStartDate = now.addingTimeInterval(.days(-1))
+
+            let lastStoredManualBolus = input.doses.last(
+                where: {
+                    $0.startDate >= lastManualBolusVisibilityWindowStartDate && $0.deliveryType == .bolus && $0.automatic == false
+                })
+
+            // Reflect the most recent user-entered bolus still present in the store. This
+            // both updates to a newer bolus and clears/downgrades the value when the shown
+            // bolus is no longer there (e.g. the user deleted it) — the previous logic only
+            // ever moved forward, so a deleted bolus lingered in the "Last Bolus" footer.
+            // A just-enacted bolus that the store may not have persisted yet is preserved.
+            let recentlyEnactedCutoff = now.addingTimeInterval(-.minutes(1))
+            if let lastStoredManualBolus {
+                let shownIsNewerThanStored = (self.lastManualBolus?.startDate).map { $0 > lastStoredManualBolus.startDate } ?? false
+                let shownWasJustEnacted = (self.lastManualBolus?.startDate).map { $0 >= recentlyEnactedCutoff } ?? false
+                if !(shownIsNewerThanStored && shownWasJustEnacted) {
+                    self.lastManualBolus = LastManualBolus(amount: lastStoredManualBolus.volume, startDate: lastStoredManualBolus.startDate)
+                }
+            } else if let lastManualBolus = self.lastManualBolus, lastManualBolus.startDate < recentlyEnactedCutoff {
+                self.lastManualBolus = nil
+            }
+        }
+        displayState = newState
+        publishedMostRecentGlucoseDataDate = glucoseStore.latestGlucose?.startDate
+        publishedMostRecentPumpDataDate = mostRecentPumpDataDate
+
+        // DIY: Update Live Activity with current override and target range state
+        liveActivityManager?.update(
+            scheduleOverride: temporaryPresetsManager.scheduleOverride,
+            preMealOverride: temporaryPresetsManager.preMealOverride,
+            glucoseTargetRangeSchedule: settingsProvider.settings.glucoseTargetRangeSchedule,
+            activeInsulin: displayState.activeInsulin
+        )
+
+        await updateRemoteRecommendation(force: forceStoreRemoteRecommendation)
+    }
+
+    /// Cancel the active temp basal if it was automatically issued
+    func cancelActiveTempBasal(for reason: CancelActiveTempBasalReason) async throws {
+        let cancelled: Bool
+        do {
+            cancelled = try await cycle.cancelActiveTempBasal(
+                for: reason,
+                dosingStarted: { self.crashRecoveryManager.dosingStarted(dose: $0) },
+                dosingFinished: { self.crashRecoveryManager.dosingFinished() })
+        } catch {
+            if reason == .maximumBasalRateChanged {
+                throw CancelTempBasalFailedMaximumBasalRateChangedError(reason: error)
+            } else {
+                throw error
+            }
+        }
+        guard cancelled else { return }
+
+        // DIY: refresh post-dose forecast and persist an "updateRemoteRecommendation"
+        // decision so Nightscout sees the post-cancel state.
+        await updateDisplayState(forceStoreRemoteRecommendation: true)
+    }
+
+    /// - Parameter enactingAutomaticDose: When `false`, the cycle only updates predictions and
+    ///   recommendations; the recommended dose is not sent to the pump. `DeviceDataManager` uses this to
+    ///   keep pod communication within the pod communication interval (ADR 0001).
+    func loop(enactingAutomaticDose: Bool) async {
+        let loopBaseTime = now
+
+        logger.debug("Running Loop at %{public}@", String(describing: loopBaseTime))
+        NotificationCenter.default.post(name: .LoopRunning, object: self)
+
+        let outcome = await cycle.run(at: loopBaseTime, enactingAutomaticDose: enactingAutomaticDose)
+
+        // A loop completion is any cycle that ended without error, display-only cycles included: the loop
+        // ring shows the last loop completion, not the last pod communication. A dose that fails to reach
+        // the pod is an error and still ages the ring.
+        if outcome.error == nil {
+            logger.default(outcome.enacted ? "loop() completed successfully." : "loop() completed without enacting a dose.")
+            lastLoopCompleted = now
+            let duration = lastLoopCompleted!.timeIntervalSince(loopBaseTime)
+            analyticsServicesManager?.loopDidSucceed(duration)
+        }
+        if let loopError = outcome.error {
+            analyticsServicesManager?.loopDidError(error: loopError)
+        }
+        NotificationCenter.default.post(name: .LoopCycleCompleted, object: self)
+
+        // DIY: refresh post-dose forecast and persist an "updateRemoteRecommendation"
+        // decision (Nightscout's Loop pill + forecast source — paired with the just-stored
+        // "loop" decision by NightscoutService). Runs for both success and error paths.
+        await updateDisplayState(forceStoreRemoteRecommendation: true)
+
+        updateInsulinEffectAssessment()
         ResourceUsage.logCurrent()
+
+        logger.default("Loop ended")
+    }
+
+    /// Reports whether and how urgently the loop recommends an automatic dose — a temp basal change or
+    /// an automatic bolus — without enacting it, storing a dosing decision or advancing loop completion.
+    ///
+    /// Pump data age is not enforced, so a recommendation is produced even when pump data is old (as
+    /// happens during a long pod communication interval). The caller decides whether contacting the pump
+    /// is warranted; the real cycle that follows fetches its input again and enforces pump data age
+    /// before any dose is enacted.
+    func automaticDoseUrgency() async -> AutomaticDoseUrgency {
+        let date = now
+        let outcome = await cycle.run(at: date, enactingAutomaticDose: false, storingDosingDecision: false)
+        guard outcome.error == nil,
+              outcome.recommendation != nil,
+              let scheduledBasalRate = settings.basalRateSchedule?.value(at: date) else {
+            return .noDose
+        }
+        let runningTempBasal: DoseEntry?
+        if case .some(.tempBasal(let dose)) = deliveryDelegate?.basalDeliveryState {
+            runningTempBasal = dose
+        } else {
+            runningTempBasal = nil
+        }
+        return AutomaticDoseUrgency(
+            basalAdjustment: outcome.basalAdjustment,
+            bolusUnits: outcome.recommendation?.bolusUnits,
+            runningTempBasal: runningTempBasal,
+            scheduledBasalRate: scheduledBasalRate,
+            at: date
+        )
     }
 
     /// Called by ExtensionDataManager after the data shown in the widgets has changed.
     func extensionContextDidChange() {
-        widgetLog.default("Refreshing widget and Live Activity. Reason: displayed data changed")
+        widgetLog.default("Refreshing widget. Reason: displayed data changed")
         WidgetCenter.shared.reloadAllTimelines()
-        liveActivityManager?.update(loopSettings: settings)
     }
 
-    private func loopDidError(date: Date, error: LoopError, dosingDecision: StoredDosingDecision, duration: TimeInterval) {
-        logger.error("Loop did error: %{public}@", String(describing: error))
-        lastLoopError = error
-        analyticsServicesManager.loopDidError(error: error)
-        var dosingDecisionWithError = dosingDecision
-        dosingDecisionWithError.appendError(error)
-        dosingDecisionStore.storeDosingDecision(dosingDecisionWithError) {}
+    private func updateInsulinEffectAssessment() {
+        let date = now
+        guard let input = displayState.input, let output = displayState.output else {
+            return
+        }
+        var monitorInput = InsulinEffectMonitorInput(now: date, input: input, output: output)
+        monitorInput.readings = InsulinEffectMonitorInput.readings(from: input.glucoseHistory, now: date)
+        let assessment = InsulinEffectMonitor.assess(monitorInput, settings: UserDefaults.standard.insulinEffectMonitorSettings)
+        insulinEffectAssessment = InsulinEffectMonitor.persisting(assessment, after: insulinEffectAssessment)
     }
 
-    // This is primarily for remote clients displaying a bolus recommendation and forecast
-    // Should be called after any significant change to forecast input data.
+    func recommendManualBolus(
+        manualGlucoseSample: NewGlucoseSample? = nil,
+        carbEntryChange: CarbEntryChange? = nil,
+        truncatingActiveOverride: Bool = false
+    ) async throws -> ManualBolusRecommendation? {
+        try await cycle.recommendManualBolus(manualGlucoseSample: manualGlucoseSample, carbEntryChange: carbEntryChange,
+                                             truncatingActiveOverride: truncatingActiveOverride)
+    }
 
+    public func totalDeliveredToday() async -> InsulinValue?
+    {
+        guard let data = displayState.input else {
+            return nil
+        }
 
-    var remoteRecommendationNeedsUpdating: Bool = false
+        let now = data.predictionStart
+        let midnight = Calendar.current.startOfDay(for: now)
+        let history = InsulinDeliveryHistory(doses: data.doses, scheduledBasal: data.basal.loopKitSchedule(), coverageStart: midnight, end: now)
 
-    func updateRemoteRecommendation() {
-        dataAccessQueue.async {
-            if self.remoteRecommendationNeedsUpdating {
-                var (dosingDecision, updateError) = self.update(for: .updateRemoteRecommendation)
+        return InsulinValue(
+            startDate: midnight,
+            value: history.totals(from: midnight, to: now).total
+        )
+    }
 
-                if let error = updateError {
-                    self.logger.error("Error updating manual bolus recommendation: %{public}@", String(describing: error))
-                } else {
-                    do {
-                        if let predictedGlucoseIncludingPendingInsulin = self.predictedGlucoseIncludingPendingInsulin,
-                           let manualBolusRecommendation = try self.recommendManualBolus(forPrediction: predictedGlucoseIncludingPendingInsulin, consideringPotentialCarbEntry: nil)
-                        {
-                            dosingDecision.manualBolusRecommendation = ManualBolusRecommendationWithDate(recommendation: manualBolusRecommendation, date: Date())
-                            self.logger.debug("Manual bolus rec = %{public}@", String(describing: dosingDecision.manualBolusRecommendation))
-                            self.dosingDecisionStore.storeDosingDecision(dosingDecision) {}
-                        }
-                    } catch {
-                        self.logger.error("Error updating manual bolus recommendation: %{public}@", String(describing: error))
-                    }
-                }
-                self.remoteRecommendationNeedsUpdating = false
+    /// Delivery history from midnight `days` days ago until now.
+    func insulinDeliveryHistory(days: Int) async throws -> InsulinDeliveryHistory {
+        let calendar = Calendar.current
+        let end = now
+        let start = calendar.date(byAdding: .day, value: -days, to: calendar.startOfDay(for: end)) ?? end.addingTimeInterval(.days(-Double(days)))
+
+        let doses = try await doseStore.getNormalizedDoseEntries(start: start, end: nil)
+        let earliestDose = doses.map(\.startDate).min()
+        let basalStart = min(start, earliestDose ?? start)
+
+        var basal = try await settingsProvider.getBasalHistory(startDate: basalStart, endDate: end)
+        let basalHistoryStart = basal.first?.startDate ?? end
+        if basalHistoryStart > basalStart, let schedule = settingsProvider.settings.basalRateSchedule {
+            basal = schedule.truncatingBetween(start: basalStart, end: basalHistoryStart) + basal
+        }
+
+        return InsulinDeliveryHistory(
+            doses: doses.map { $0.simpleDose(with: insulinModel(for: $0.insulinType)) },
+            scheduledBasal: basal,
+            coverageStart: max(start, earliestDose ?? end),
+            end: end
+        )
+    }
+
+    var iobValues: [InsulinValue] {
+        dosesRelativeToBasal.insulinOnBoardTimeline().map(\.loopKit)
+    }
+
+    var dosesRelativeToBasal: [BasalRelativeDose] {
+        displayState.output?.dosesRelativeToBasal ?? []
+    }
+
+    func updateRemoteRecommendation(force: Bool = false) async {
+        await cycle.storeRemoteRecommendation(displayState: displayState, force: force)
+    }
+
+    // MARK: - Glucose Staleness
+
+    private var glucoseValueStalenessTimer: Timer?
+
+    private func restartGlucoseValueStalenessTimer() {
+        stopGlucoseValueStalenessTimer()
+        startGlucoseValueStalenessTimerIfNeeded()
+    }
+
+    private func stopGlucoseValueStalenessTimer() {
+        glucoseValueStalenessTimer?.invalidate()
+        glucoseValueStalenessTimer = nil
+    }
+       
+    func startGlucoseValueStalenessTimerIfNeeded() {
+        guard let fireDate = glucoseValueStaleDate,
+              glucoseValueStalenessTimer == nil
+        else { return }
+        
+        glucoseValueStalenessTimer = Timer(fire: fireDate, interval: 0, repeats: false) { (_) in
+            Task { @MainActor in
+                self.notify(forChange: .glucose)
             }
         }
+        RunLoop.main.add(glucoseValueStalenessTimer!, forMode: .default)
+    }
+
+    private var glucoseValueStaleDate: Date? {
+        guard let latestGlucoseDataDate = glucoseStore.latestGlucose?.startDate else { return nil }
+        return latestGlucoseDataDate.addingTimeInterval(LoopCoreConstants.inputDataRecencyInterval)
     }
 }
 
-// MARK: Background task management
+// MARK: - Background task management
+extension LoopDataManager: LoopCycleHost {
+    var overrideHistory: TemporaryScheduleOverrideHistory {
+        temporaryPresetsManager.presetHistory
+    }
+
+    var activeOverride: TemporaryScheduleOverride? {
+        temporaryPresetsManager.activeOverride
+    }
+
+    var holdsPump: Bool {
+        true
+    }
+
+    var isClosedLoop: Bool {
+        settingsProvider.dosingEnabled
+    }
+
+    var controllerStatus: StoredDosingDecision.ControllerStatus {
+        UIDevice.current.controllerStatus
+    }
+}
+
 extension LoopDataManager: PersistenceControllerDelegate {
-    func persistenceControllerWillSave(_ controller: PersistenceController) {
-        startBackgroundTask()
+    nonisolated func persistenceControllerWillSave(_ controller: PersistenceController) {
+        Task {
+            await startBackgroundTask()
+        }
     }
 
-    func persistenceControllerDidSave(_ controller: PersistenceController, error: PersistenceController.PersistenceControllerError?) {
-        endBackgroundTask()
-    }
-}
-
-// MARK: - Preferences
-extension LoopDataManager {
-
-    /// The basal rate schedule, applying recent overrides relative to the current moment in time.
-    var basalRateScheduleApplyingOverrideHistory: BasalRateSchedule? {
-        return doseStore.basalProfileApplyingOverrideHistory
-    }
-
-    /// The carb ratio schedule, applying recent overrides relative to the current moment in time.
-    var carbRatioScheduleApplyingOverrideHistory: CarbRatioSchedule? {
-        return carbStore.carbRatioScheduleApplyingOverrideHistory
-    }
-
-    /// The insulin sensitivity schedule, applying recent overrides relative to the current moment in time.
-    var insulinSensitivityScheduleApplyingOverrideHistory: InsulinSensitivitySchedule? {
-        return carbStore.insulinSensitivityScheduleApplyingOverrideHistory
-    }
-
-    /// Sets a new time zone for a the schedule-based settings
-    ///
-    /// - Parameter timeZone: The time zone
-    func setScheduleTimeZone(_ timeZone: TimeZone) {
-        self.mutateSettings { settings in
-            settings.basalRateSchedule?.timeZone = timeZone
-            settings.carbRatioSchedule?.timeZone = timeZone
-            settings.insulinSensitivitySchedule?.timeZone = timeZone
-            settings.glucoseTargetRangeSchedule?.timeZone = timeZone
+    nonisolated func persistenceControllerDidSave(_ controller: PersistenceController, error: PersistenceController.PersistenceControllerError?) {
+        Task {
+            await endBackgroundTask()
         }
     }
 }
@@ -636,859 +661,79 @@ extension LoopDataManager {
     ///   - samples: The new glucose samples to store
     ///   - completion: A closure called once upon completion
     ///   - result: The stored glucose values
-    func addGlucoseSamples(
-        _ samples: [NewGlucoseSample],
-        completion: ((_ result: Swift.Result<[StoredGlucoseSample], Error>) -> Void)? = nil
-    ) {
-        glucoseStore.addGlucoseSamples(samples) { (result) in
-            self.dataAccessQueue.async {
-                switch result {
-                case .success(let samples):
-                    if let endDate = samples.sorted(by: { $0.startDate < $1.startDate }).first?.startDate {
-                        // Prune back any counteraction effects for recomputation
-                        self.insulinCounteractionEffects = self.insulinCounteractionEffects.filter { $0.endDate < endDate }
-                    }
-
-                    completion?(.success(samples))
-                case .failure(let error):
-                    completion?(.failure(error))
-                }
-            }
-        }
+    func addGlucose(_ samples: [NewGlucoseSample]) async throws -> [StoredGlucoseSample] {
+        return try await glucoseStore.addGlucoseSamples(samples)
     }
-    
-    /// Take actions to address how insulin is delivered when the CGM data is unreliable
-    ///
-    /// An active high temp basal (greater than the basal schedule) is cancelled when the CGM data is unreliable.
-    func receivedUnreliableCGMReading() {
-        guard case .tempBasal(let tempBasal) = basalDeliveryState,
-              let scheduledBasalRate = settings.basalRateSchedule?.value(at: now()),
-              tempBasal.unitsPerHour > scheduledBasalRate else
-        {
-            return
-        }
-              
-        // Cancel active high temp basal
-        cancelActiveTempBasal(for: .unreliableCGMData)
-    }
-
-    private enum CancelActiveTempBasalReason: String {
-        case automaticDosingDisabled
-        case unreliableCGMData
-        case maximumBasalRateChanged
-    }
-    
-    /// Cancel the active temp basal if it was automatically issued
-    private func cancelActiveTempBasal(for reason: CancelActiveTempBasalReason) {
-        guard case .tempBasal(let dose) = basalDeliveryState, (dose.automatic ?? true) else { return }
-
-        dataAccessQueue.async {
-            self.cancelActiveTempBasal(for: reason, completion: nil)
-        }
-    }
-    
-    private func cancelActiveTempBasal(for reason: CancelActiveTempBasalReason, completion: ((Error?) -> Void)?) {
-        dispatchPrecondition(condition: .onQueue(dataAccessQueue))
-
-        let recommendation = AutomaticDoseRecommendation(basalAdjustment: .cancel)
-        recommendedAutomaticDose = (recommendation: recommendation, date: now())
-
-        var dosingDecision = StoredDosingDecision(reason: reason.rawValue)
-        dosingDecision.settings = StoredDosingDecision.Settings(latestStoredSettingsProvider.latestSettings)
-        dosingDecision.controllerStatus = UIDevice.current.controllerStatus
-        dosingDecision.automaticDoseRecommendation = recommendation
-
-        let error = enactRecommendedAutomaticDose()
-
-        dosingDecision.pumpManagerStatus = delegate?.pumpManagerStatus
-        dosingDecision.cgmManagerStatus = delegate?.cgmManagerStatus
-        dosingDecision.lastReservoirValue = StoredDosingDecision.LastReservoirValue(doseStore.lastReservoirValue)
-
-        if let error = error {
-            dosingDecision.appendError(error)
-        }
-        self.dosingDecisionStore.storeDosingDecision(dosingDecision) {}
-
-        // Didn't actually run a loop, but this is similar to a loop() in that the automatic dosing
-        // was updated.
-        self.notify(forChange: .loopFinished)
-        completion?(error)
-    }
-
 
     /// Adds and stores carb data, and recommends a bolus if needed
     ///
     /// - Parameters:
-    ///   - carbEntry: The new carb value
-    ///   - completion: A closure called once upon completion
-    ///   - result: The bolus recommendation
-    func addCarbEntry(_ carbEntry: NewCarbEntry, replacing replacingEntry: StoredCarbEntry? = nil, completion: @escaping (_ result: Result<StoredCarbEntry>) -> Void) {
-        let addCompletion: (CarbStoreResult<StoredCarbEntry>) -> Void = { (result) in
-            self.dataAccessQueue.async {
-                switch result {
-                case .success(let storedCarbEntry):
-                    // Remove the active pre-meal target override
-                    self.mutateSettings { settings in
-                        settings.clearOverride(matching: .preMeal)
-                    }
-
-                    self.carbEffect = nil
-                    self.carbsOnBoard = nil
-                    completion(.success(storedCarbEntry))
-                case .failure(let error):
-                    completion(.failure(error))
-                }
-            }
-        }
-
-        if let replacingEntry = replacingEntry {
-            carbStore.replaceCarbEntry(replacingEntry, withEntry: carbEntry, completion: addCompletion)
-        } else {
-            carbStore.addCarbEntry(carbEntry, completion: addCompletion)
-        }
+    ///   - carbEntry: The new carb value, stored once however often it is retried
+    func addCarbEntry(_ carbEntry: NewCarbEntry) async throws -> StoredCarbEntry {
+        let storedCarbEntry = try await carbStore.addCarbEntry(carbEntry)
+        self.temporaryPresetsManager.endPreMealOverride()
+        return storedCarbEntry
     }
 
-    func deleteCarbEntry(_ oldEntry: StoredCarbEntry, completion: @escaping (_ result: CarbStoreResult<Bool>) -> Void) {
-        carbStore.deleteCarbEntry(oldEntry) { result in
-            completion(result)
-        }
+    func replaceCarbEntry(_ oldEntry: StoredCarbEntry, with update: CarbEntryUpdate) async throws -> StoredCarbEntry {
+        let storedCarbEntry = try await carbStore.replaceCarbEntry(oldEntry, withEntry: update)
+        self.temporaryPresetsManager.endPreMealOverride()
+        return storedCarbEntry
     }
 
-
-    /// Adds a bolus requested of the pump, but not confirmed.
-    ///
-    /// - Parameters:
-    ///   - dose: The DoseEntry representing the requested bolus
-    ///   - completion: A closure that is called after state has been updated
-    func addRequestedBolus(_ dose: DoseEntry, completion: (() -> Void)?) {
-        dataAccessQueue.async {
-            self.logger.debug("addRequestedBolus")
-            self.lastRequestedBolus = dose
-            self.notify(forChange: .insulin)
-
-            completion?()
-        }
-    }
-
-    /// Notifies the manager that the bolus is confirmed, but not fully delivered.
-    ///
-    /// - Parameters:
-    ///   - completion: A closure that is called after state has been updated
-    func bolusConfirmed(completion: (() -> Void)?) {
-        self.dataAccessQueue.async {
-            self.logger.debug("bolusConfirmed")
-            self.lastRequestedBolus = nil
-            self.recommendedAutomaticDose = nil
-            self.clearCachedInsulinEffects()
-            self.notify(forChange: .insulin)
-
-            completion?()
-        }
-    }
-
-    /// Notifies the manager that the bolus failed.
-    ///
-    /// - Parameters:
-    ///   - error: An error describing why the bolus request failed
-    ///   - completion: A closure that is called after state has been updated
-    func bolusRequestFailed(_ error: Error, completion: (() -> Void)?) {
-        self.dataAccessQueue.async {
-            self.logger.debug("bolusRequestFailed")
-            self.lastRequestedBolus = nil
-            self.clearCachedInsulinEffects()
-            self.notify(forChange: .insulin)
-
-            completion?()
-        }
+    @discardableResult
+    func deleteCarbEntry(_ oldEntry: StoredCarbEntry) async throws -> Bool {
+        try await carbStore.deleteCarbEntry(oldEntry)
     }
 
     /// Logs a new external bolus insulin dose in the DoseStore and HealthKit
     ///
     /// - Parameters:
     ///   - startDate: The date the dose was started at.
-    ///   - units: The number of international (U100 pen) units in the dose; stored in pump units.
-    ///   - insulinType: The type of insulin that should be used for the dose.
-    func addManuallyEnteredDose(startDate: Date, units: Double, insulinType: InsulinType? = nil) {
+    ///   - value: The number of Units in the dose.
+    ///   - insulinModel: The type of insulin model that should be used for the dose.
+    func addManuallyEnteredDose(startDate: Date, units: Double, insulinType: InsulinType? = nil) async {
         let syncIdentifier = Data(UUID().uuidString.utf8).hexadecimalString
-        let pumpUnits = InsulinConcentrationHistory.pumpUnits(fromInternationalUnits: units, at: startDate)
-        let dose = DoseEntry(type: .bolus, startDate: startDate, value: pumpUnits, unit: .units, syncIdentifier: syncIdentifier, insulinType: insulinType, manuallyEntered: true)
+        let dose = DoseEntry(type: .bolus, startDate: startDate, value: units, unit: .units, doseId: nil, syncIdentifier: syncIdentifier, insulinType: insulinType, manuallyEntered: true)
 
-        doseStore.addDoses([dose], from: nil) { (error) in
-            if error == nil {
-                self.recommendedAutomaticDose = nil
-                self.clearCachedInsulinEffects()
-                self.notify(forChange: .insulin)
-            }
-        }
-    }
-
-    /// Adds and stores a pump reservoir volume
-    ///
-    /// - Parameters:
-    ///   - units: The reservoir volume, in units
-    ///   - date: The date of the volume reading
-    ///   - completion: A closure called once upon completion
-    ///   - result: The current state of the reservoir values:
-    ///       - newValue: The new stored value
-    ///       - lastValue: The previous new stored value
-    ///       - areStoredValuesContinuous: Whether the current recent state of the stored reservoir data is considered continuous and reliable for deriving insulin effects after addition of this new value.
-    func addReservoirValue(_ units: Double, at date: Date, completion: @escaping (_ result: Result<(newValue: ReservoirValue, lastValue: ReservoirValue?, areStoredValuesContinuous: Bool)>) -> Void) {
-        doseStore.addReservoirValue(units, at: date) { (newValue, previousValue, areStoredValuesContinuous, error) in
-            if let error = error {
-                completion(.failure(error))
-            } else if let newValue = newValue {
-                self.dataAccessQueue.async {
-                    self.clearCachedInsulinEffects()
-
-                    if let newDoseStartDate = previousValue?.startDate {
-                        // Prune back any counteraction effects for recomputation, after the effect delay
-                        self.insulinCounteractionEffects = self.insulinCounteractionEffects.filterDateRange(nil, newDoseStartDate.addingTimeInterval(.minutes(10)))
-                    }
-
-                    completion(.success((
-                        newValue: newValue,
-                        lastValue: previousValue,
-                        areStoredValuesContinuous: areStoredValuesContinuous
-                    )))
-                }
-            } else {
-                assertionFailure()
-            }
-        }
-    }
-
-    func storeManualBolusDosingDecision(_ bolusDosingDecision: BolusDosingDecision, withDate date: Date) {
-        let dosingDecision = StoredDosingDecision(date: date,
-                                                  reason: bolusDosingDecision.reason.rawValue,
-                                                  settings: StoredDosingDecision.Settings(latestStoredSettingsProvider.latestSettings),
-                                                  scheduleOverride: bolusDosingDecision.scheduleOverride,
-                                                  controllerStatus: UIDevice.current.controllerStatus,
-                                                  pumpManagerStatus: delegate?.pumpManagerStatus,
-                                                  cgmManagerStatus: delegate?.cgmManagerStatus,
-                                                  lastReservoirValue: StoredDosingDecision.LastReservoirValue(doseStore.lastReservoirValue),
-                                                  historicalGlucose: bolusDosingDecision.historicalGlucose,
-                                                  originalCarbEntry: bolusDosingDecision.originalCarbEntry,
-                                                  carbEntry: bolusDosingDecision.carbEntry,
-                                                  manualGlucoseSample: bolusDosingDecision.manualGlucoseSample,
-                                                  carbsOnBoard: bolusDosingDecision.carbsOnBoard,
-                                                  insulinOnBoard: bolusDosingDecision.insulinOnBoard,
-                                                  glucoseTargetRangeSchedule: bolusDosingDecision.glucoseTargetRangeSchedule,
-                                                  predictedGlucose: bolusDosingDecision.predictedGlucose,
-                                                  manualBolusRecommendation: bolusDosingDecision.manualBolusRecommendation,
-                                                  manualBolusRequested: bolusDosingDecision.manualBolusRequested)
-        dosingDecisionStore.storeDosingDecision(dosingDecision) {}
-    }
-
-    // Actions
-
-    /// Runs the "loop"
-    ///
-    /// Executes an analysis of the current data, and recommends an adjustment to the current
-    /// temporary basal rate.
-    ///
-    /// - Parameter enactingAutomaticDose: When `false`, the cycle only updates predictions and
-    ///   recommendations; the recommended dose is not sent to the pump. Callers use this to keep pump
-    ///   communication within the pod communication interval.
-    func loop(enactingAutomaticDose: Bool = true) {
-
-        if let lastLoopCompleted, Date().timeIntervalSince(lastLoopCompleted) < .minutes(2) {
-            print("Looping too fast!")
-        }
-
-        let available = loopLock.withLockIfAvailable {
-            loopInternal(enactingAutomaticDose: enactingAutomaticDose)
-            return true
-        }
-        if available == nil {
-            print("Loop attempted while already looping!")
-        }
-    }
-
-    /// Reports whether and how urgently the loop recommends an automatic dose — a temp basal change or
-    /// an automatic bolus — without enacting it and without advancing loop-completion state.
-    ///
-    /// Pump-data recency is intentionally not enforced, so a recommendation is produced even when pump data
-    /// is stale (as happens during a long pod communication interval). This lets the caller decide whether
-    /// contacting the pump is warranted. The tolerant preview is discarded before returning so that the
-    /// subsequent real loop recomputes from scratch and re-applies the normal pump-data recency check
-    /// before any dose is enacted.
-    func automaticDoseUrgency(_ completion: @escaping (AutomaticDoseUrgency) -> Void) {
-        dataAccessQueue.async {
-            let (_, error) = self.update(for: .getLoopState, enactingAutomaticDose: false)
-
-            let urgency: AutomaticDoseUrgency
-            if error == nil, self.lastRequestedBolus == nil, let scheduledBasalRate = self.settings.basalRateSchedule?.value(at: self.now()) {
-                let runningTempBasal: DoseEntry?
-                if case .some(.tempBasal(let dose)) = self.basalDeliveryState {
-                    runningTempBasal = dose
-                } else {
-                    runningTempBasal = nil
-                }
-                urgency = AutomaticDoseUrgency(
-                    recommendation: self.recommendedAutomaticDose?.recommendation,
-                    runningTempBasal: runningTempBasal,
-                    scheduledBasalRate: scheduledBasalRate,
-                    at: self.now()
-                )
-            } else {
-                urgency = .noDose
-            }
-
-            // Discard the tolerant preview: this also clears predictedGlucose (and through its didSet
-            // recommendedAutomaticDose), so nothing can read the preview and the real loop recomputes with recency enforced.
-            self.clearCachedInsulinEffects()
-
-            completion(urgency)
-        }
-    }
-
-    func loopInternal(enactingAutomaticDose: Bool = true) {
-        
-        dataAccessQueue.async {
-
-            // If time was changed to future time, and a loop completed, then time was fixed, lastLoopCompleted will prevent looping
-            // until the future loop time passes. Fix that here.
-            if let lastLoopCompleted = self.lastLoopCompleted, Date() < lastLoopCompleted, self.trustedTimeOffset() == 0 {
-                self.logger.error("Detected future lastLoopCompleted. Restoring.")
-                self.lastLoopCompleted = Date()
-            }
-
-            // Partial application factor assumes 5 minute intervals. If our looping intervals are shorter, then this will be adjusted
-            self.timeBasedDoseApplicationFactor = 1.0
-            if let lastLoopCompleted = self.lastLoopCompleted {
-                let timeSinceLastLoop = max(0, Date().timeIntervalSince(lastLoopCompleted))
-                self.timeBasedDoseApplicationFactor = min(1, timeSinceLastLoop/TimeInterval.minutes(5))
-                self.logger.default("Looping with timeBasedDoseApplicationFactor = %{public}@", String(describing: self.timeBasedDoseApplicationFactor))
-            }
-
-            self.logger.default("Loop running")
-            NotificationCenter.default.post(name: .LoopRunning, object: self)
-
-            self.lastLoopError = nil
-            let startDate = self.now()
-
-            var (dosingDecision, error) = self.update(for: .loop, enactingAutomaticDose: enactingAutomaticDose)
-
-            if error == nil, self.automaticDosingStatus.automaticDosingEnabled == true {
-                if enactingAutomaticDose {
-                    error = self.enactRecommendedAutomaticDose()
-                } else {
-                    self.logger.default("Not adjusting dosing; deferring to the next loop interval cycle.")
-                }
-            } else {
-                self.logger.default("Not adjusting dosing during open loop.")
-            }
-
-            self.finishLoop(startDate: startDate, dosingDecision: dosingDecision, error: error)
-        }
-    }
-
-    private func finishLoop(startDate: Date, dosingDecision: StoredDosingDecision, error: LoopError? = nil) {
-        let date = now()
-        let duration = date.timeIntervalSince(startDate)
-
-        if let error = error {
-            loopDidError(date: date, error: error, dosingDecision: dosingDecision, duration: duration)
-        } else {
-            loopDidComplete(date: date, dosingDecision: dosingDecision, duration: duration)
-        }
-
-        updateInsulinEffectAssessment()
-
-        logger.default("Loop ended")
-        notify(forChange: .loopFinished)
-
-        if FeatureFlags.missedMealNotifications {
-            let samplesStart = now().addingTimeInterval(-MissedMealSettings.maxRecency)
-            carbStore.getGlucoseEffects(start: samplesStart, end: now(), effectVelocities: insulinCounteractionEffects) {[weak self] result in
-                guard
-                    let self = self,
-                    case .success((_, let carbEffects)) = result
-                else {
-                    if case .failure(let error) = result {
-                        self?.logger.error("Failed to fetch glucose effects to check for missed meal: %{public}@", String(describing: error))
-                    }
-                    return
-                }
-
-                glucoseStore.getGlucoseSamples(start: samplesStart, end: now()) {[weak self] result in
-                    guard
-                        let self = self,
-                        case .success(let glucoseSamples) = result
-                    else {
-                        if case .failure(let error) = result {
-                            self?.logger.error("Failed to fetch glucose samples to check for missed meal: %{public}@", String(describing: error))
-                        }
-                        return
-                    }
-
-                    self.mealDetectionManager.generateMissedMealNotificationIfNeeded(
-                        glucoseSamples: glucoseSamples,
-                        insulinCounteractionEffects: self.insulinCounteractionEffects,
-                        carbEffects: carbEffects,
-                        pendingAutobolusUnits: self.recommendedAutomaticDose?.recommendation.bolusUnits,
-                        bolusDurationEstimator: { [unowned self] bolusAmount in
-                            return self.delegate?.loopDataManager(self, estimateBolusDuration: bolusAmount)
-                        }
-                    )
-                }                
-            }
-        }
-
-        updateRemoteRecommendation()
-    }
-
-    fileprivate enum UpdateReason: String {
-        case loop
-        case getLoopState
-        case updateRemoteRecommendation
-    }
-
-    private func updateInsulinEffectAssessment() {
-        dispatchPrecondition(condition: .onQueue(dataAccessQueue))
-
-        let date = now()
-        var input = InsulinEffectMonitorInput(
-            now: date,
-            state: LoopStateView(loopDataManager: self, updateError: nil),
-            insulinSensitivity: insulinSensitivityScheduleApplyingOverrideHistory.map { dosingInsulinSensitivity($0, glucose: nil).schedule },
-            carbRatio: carbRatioScheduleApplyingOverrideHistory,
-            unitsPerPumpUnit: InsulinConcentrationHistory.current.unitsPerPumpUnit
-        )
-        let group = DispatchGroup()
-        group.enter()
-        glucoseStore.getGlucoseSamples(start: date.addingTimeInterval(-InsulinEffectMonitor.lookback), end: nil) { result in
-            if case .success(let samples) = result {
-                input.readings = InsulinEffectMonitorInput.readings(from: samples, now: date)
-            }
-            group.leave()
-        }
-        _ = group.wait(timeout: .distantFuture)
-
-        let assessment = InsulinEffectMonitor.assess(input, settings: UserDefaults.standard.insulinEffectMonitorSettings)
-        lockedInsulinEffectAssessment.mutate { $0 = InsulinEffectMonitor.persisting(assessment, after: $0) }
-    }
-
-    /// Rebuilds the Dynamic ISF context when its inputs or the doses changed and resets the effects calculated with the old one.
-    private func updateDynamicISFContext(latestGlucoseDate: Date, logging: Bool) {
-        dispatchPrecondition(condition: .onQueue(dataAccessQueue))
-
-        let date = now()
-        let dynamicSettings = dynamicISFSettings()
-        let configuration = DynamicISFConfiguration(
-            settings: dynamicSettings,
-            integralRetrospectiveCorrectionEnabled: UserDefaults.standard.integralRetrospectiveCorrectionEnabled,
-            insulinType: pumpInsulinType
-        )
-        let logging = logging && dynamicSettings.isEnabled
-
-        guard configuration.inactiveReason == nil,
-              let divisor = DynamicISFCalculator.insulinDivisor(for: configuration.insulinType),
-              let sensitivity = insulinSensitivityScheduleApplyingOverrideHistory,
-              let scheduledSensitivity = settings.insulinSensitivitySchedule,
-              let correctionRange = settings.effectiveGlucoseTargetRangeSchedule() else {
-            if lastActiveDynamicISFConfiguration != nil {
-                resetEffectsForDynamicISF(historyChanged: true)
-            }
-            lastActiveDynamicISFConfiguration = nil
-            dynamicISFInputs = nil
-            setDynamicISFContext(nil)
-            publishDynamicISFStatus(at: date, inactiveReason: configuration.inactiveReason ?? .missingTherapySettings, logging: logging)
-            return
-        }
-
-        updateDynamicISFDailyTotalsIfNeeded(at: date)
-
-        let inputs = DynamicISFInputs(
-            configuration: configuration,
-            latestGlucoseDate: latestGlucoseDate,
-            correctionRange: correctionRange,
-            dailyTotals: dynamicISFDailyTotals.totals
-        )
-        // Dose changes clear the insulin effects, so the context's dose history is current while they are cached.
-        guard dynamicISFContext == nil || inputs != dynamicISFInputs || insulinEffect == nil || insulinEffectIncludingPendingInsulin == nil else {
-            publishDynamicISFStatus(at: date, inactiveReason: nil, logging: logging)
-            return
-        }
-
-        let context = makeDynamicISFContext(at: date, settings: dynamicSettings, divisor: divisor, sensitivity: sensitivity, scheduledSensitivity: scheduledSensitivity, correctionRange: correctionRange, dailyTotals: inputs.dailyTotals)
-
-        if inputs != dynamicISFInputs {
-            // A new glucose value only adds ISF for new doses; the other inputs change the ISF of past doses too.
-            let historyChanged = configuration != lastActiveDynamicISFConfiguration
-                || inputs.correctionRange != dynamicISFInputs?.correctionRange
-                || inputs.dailyTotals != dynamicISFInputs?.dailyTotals
-            resetEffectsForDynamicISF(historyChanged: historyChanged)
-        }
-        lastActiveDynamicISFConfiguration = configuration
-        dynamicISFInputs = inputs
-        setDynamicISFContext(context)
-        publishDynamicISFStatus(at: date, inactiveReason: context == nil ? .missingTotalDailyDose : nil, logging: logging)
-    }
-
-    /// Fetches the doses and glucose for a Dynamic ISF context; nil when the doses can't be fetched.
-    private func makeDynamicISFContext(at date: Date, settings dynamicSettings: DynamicISFSettings, divisor: Double, sensitivity: InsulinSensitivitySchedule, scheduledSensitivity: InsulinSensitivitySchedule, correctionRange: GlucoseRangeSchedule, dailyTotals: [DynamicISFDailyTotal]) -> DynamicISFContext? {
-        let doseStart = date.addingTimeInterval(-DynamicISFContext.doseHistoryDuration)
-        var doses: [DoseEntry]?
-        var glucose: [(date: Date, value: Double)] = []
-        let group = DispatchGroup()
-        group.enter()
-        doseStore.getNormalizedDoseEntries(start: doseStart, end: nil) { result in
-            switch result {
-            case .failure(let error):
-                self.logger.error("Dynamic ISF: could not fetch doses: %{public}@", String(describing: error))
-            case .success(let entries):
-                doses = entries
-            }
-            group.leave()
-        }
-        group.enter()
-        glucoseStore.getGlucoseSamples(start: date.addingTimeInterval(-DynamicISFContext.glucoseHistoryDuration), end: nil) { result in
-            switch result {
-            case .failure(let error):
-                self.logger.error("Dynamic ISF: could not fetch glucose: %{public}@", String(describing: error))
-            case .success(let samples):
-                glucose = samples
-                    .map { (date: $0.startDate, value: $0.quantity.doubleValue(for: .milligramsPerDeciliter)) }
-                    .sorted { $0.date < $1.date }
-            }
-            group.leave()
-        }
-        _ = group.wait(timeout: .distantFuture)
-
-        guard let fetchedDoses = doses else {
-            return nil
-        }
-
-        let history = DynamicISFInsulinHistory(doses: fetchedDoses, fetchStart: doseStart)
-        let unitsPerPumpUnit = InsulinConcentrationHistory.current.unitsPerPumpUnit
-        let totalDailyDose: (Date) -> DynamicISFTotalDailyDose? = dynamicISFTotalDailyDose ?? { date in
-            DynamicISFDailyTotalsStore.totalDailyDose(at: date, history: history, dailyTotals: dailyTotals, unitsPerPumpUnit: unitsPerPumpUnit, weight: dynamicSettings.tddWeight, calendar: .current)
-        }
-        return DynamicISFContext(
-            referenceDate: date,
-            settings: dynamicSettings,
-            divisor: divisor,
-            history: history,
-            glucose: glucose,
-            sensitivitySchedule: sensitivity,
-            scheduledSensitivitySchedule: scheduledSensitivity,
-            correctionRange: correctionRange,
-            totalDailyDose: totalDailyDose
-        )
-    }
-
-    private func setDynamicISFContext(_ context: DynamicISFContext?) {
-        dynamicISFContext = context
-        if let context {
-            carbStore.insulinSensitivityAtEntryStart = { context.carbEntrySensitivity(at: $0) }
-            carbStore.insulinSensitivityForFutureAbsorption = context.futureCarbSensitivity
-        } else {
-            carbStore.insulinSensitivityAtEntryStart = nil
-            carbStore.insulinSensitivityForFutureAbsorption = nil
-        }
-    }
-
-    /// The insulin counteraction effects are appended incrementally, so a changed ISF of past doses needs them from scratch.
-    private func resetEffectsForDynamicISF(historyChanged: Bool) {
-        if historyChanged {
-            insulinCounteractionEffects = []
-        }
-        clearCachedInsulinEffects()
-        carbEffect = nil
-        carbsOnBoard = nil
-    }
-
-    /// Stores the daily totals of the past days once a day, after 01:00 so late doses of yesterday are in the dose store.
-    private func updateDynamicISFDailyTotalsIfNeeded(at date: Date) {
-        let calendar = Calendar.current
-        guard dynamicISFDailyTotals.needsUpdate(now: date, calendar: calendar),
-              calendar.component(.hour, from: date) >= 1,
-              !(lastDynamicISFDailyTotalsAttempt.map { calendar.isDate($0, inSameDayAs: date) } ?? false),
-              let start = calendar.date(byAdding: .day, value: -DynamicISFDailyTotalsStore.retainedDays, to: calendar.startOfDay(for: date)) else {
-            return
-        }
-        lastDynamicISFDailyTotalsAttempt = date
-
-        let group = DispatchGroup()
-        group.enter()
-        doseStore.getNormalizedDoseEntries(start: start, end: nil) { result in
-            switch result {
-            case .failure(let error):
-                self.logger.error("Dynamic ISF: could not fetch doses for daily totals: %{public}@", String(describing: error))
-            case .success(let doses):
-                let history = DynamicISFInsulinHistory(doses: doses, fetchStart: start)
-                let totals = history.dailyTotals(before: date, unitsPerPumpUnit: InsulinConcentrationHistory.current.unitsPerPumpUnit, calendar: calendar)
-                self.dynamicISFDailyTotals.store(totals, now: date, calendar: calendar)
-            }
-            group.leave()
-        }
-        _ = group.wait(timeout: .distantFuture)
-    }
-
-    private func publishDynamicISFStatus(at date: Date, inactiveReason: DynamicISFInactiveReason?, logging: Bool) {
-        var status = DynamicISFStatus(date: date, inactiveReason: inactiveReason, insulinType: pumpInsulinType)
-        if let context = dynamicISFContext {
-            status.glucose = context.latestGlucose(at: date)
-            status.totalDailyDose = context.totalDailyDose(date)
-            status.value = context.value(at: date)
-            if status.value == nil {
-                status.inactiveReason = status.glucose == nil ? .missingGlucose : .missingTotalDailyDose
-            }
-        }
-        DynamicISFState.shared.publish(status)
-
-        guard logging else {
-            return
-        }
-        if let context = dynamicISFContext, let value = status.value, let totalDailyDose = status.totalDailyDose, let glucose = status.glucose {
-            // DiagnosticLog passes at most 5 arguments to os_log.
-            let message = String(format: "%.1f (profile %.1f) mg/dL/U, %@ ratio %.2f (unlimited %.2f), BG %.0f (target %.0f) mg/dL, TDD 24 h %.2f, weighted %.2f, average %.2f",
-                                 value.sensitivity, value.profileSensitivity, String(describing: context.settings.formula), value.ratio, value.unlimitedRatio,
-                                 glucose, context.correctionTarget(at: date),
-                                 totalDailyDose.lastDay, totalDailyDose.weighted, totalDailyDose.average)
-            logger.default("Dynamic ISF %{public}@", message)
-        } else {
-            logger.default("Dynamic ISF inactive: %{public}@", status.inactiveReason.map { String(describing: $0) } ?? "unknown")
-        }
-    }
-
-    /// For doses starting now: the Dynamic ISF at `glucose` (else the latest CGM value) as a constant schedule, or `profile`.
-    private func dosingInsulinSensitivity(_ profile: InsulinSensitivitySchedule, glucose: HKQuantity?) -> (schedule: InsulinSensitivitySchedule, value: DynamicISFValue?) {
-        guard let dosing = dynamicISFContext?.dosingSchedule(profile, at: now(), glucose: glucose?.doubleValue(for: .milligramsPerDeciliter)) else {
-            return (profile, nil)
-        }
-        return (dosing.schedule, dosing.value)
-    }
-
-    /// Like `DoseStore.getGlucoseEffects`, with each dose's Dynamic ISF from `context`.
-    private func getInsulinEffects(start: Date, basalDosingEnd: Date?, context: DynamicISFContext?, completion: @escaping (DoseStoreResult<[GlucoseEffect]>) -> Void) {
-        guard let context else {
-            doseStore.getGlucoseEffects(start: start, end: nil, basalDosingEnd: basalDosingEnd, completion: completion)
-            return
-        }
-        completion(.success(context.insulinEffects(start: start, basalDosingEnd: basalDosingEnd, insulinModelProvider: doseStore.insulinModelProvider, longestEffectDuration: doseStore.longestEffectDuration)))
-    }
-
-    fileprivate func update(for reason: UpdateReason, enactingAutomaticDose: Bool = true) -> (StoredDosingDecision, LoopError?) {
-        dispatchPrecondition(condition: .onQueue(dataAccessQueue))
-
-        var dosingDecision = StoredDosingDecision(reason: reason.rawValue)
-        let latestSettings = latestStoredSettingsProvider.latestSettings
-        dosingDecision.settings = StoredDosingDecision.Settings(latestSettings)
-        dosingDecision.scheduleOverride = latestSettings.scheduleOverride
-        dosingDecision.controllerStatus = UIDevice.current.controllerStatus
-        dosingDecision.pumpManagerStatus = delegate?.pumpManagerStatus
-        if let pumpStatusHighlight = delegate?.pumpStatusHighlight {
-            dosingDecision.pumpStatusHighlight = StoredDosingDecision.StoredDeviceHighlight(
-                localizedMessage: pumpStatusHighlight.localizedMessage,
-                imageName: pumpStatusHighlight.imageName,
-                state: pumpStatusHighlight.state)
-        }
-        dosingDecision.cgmManagerStatus = delegate?.cgmManagerStatus
-        dosingDecision.lastReservoirValue = StoredDosingDecision.LastReservoirValue(doseStore.lastReservoirValue)
-
-        let warnings = Locked<[LoopWarning]>([])
-
-        let updateGroup = DispatchGroup()
-
-        let historicalGlucoseStartDate = Date(timeInterval: -LoopCoreConstants.dosingDecisionHistoricalGlucoseInterval, since: now())
-        let inputDataRecencyStartDate = Date(timeInterval: -LoopCoreConstants.inputDataRecencyInterval, since: now())
-
-        // Fetch glucose effects as far back as we want to make retroactive analysis and historical glucose for dosing decision
-        var historicalGlucose: [HistoricalGlucoseValue]?
-        var latestGlucoseDate: Date?
-        updateGroup.enter()
-        glucoseStore.getGlucoseSamples(start: min(historicalGlucoseStartDate, inputDataRecencyStartDate), end: nil) { (result) in
-            switch result {
-            case .failure(let error):
-                self.logger.error("Failure getting glucose samples: %{public}@", String(describing: error))
-                latestGlucoseDate = nil
-                warnings.append(.fetchDataWarning(.glucoseSamples(error: error)))
-            case .success(let samples):
-                historicalGlucose = samples.filter { $0.startDate >= historicalGlucoseStartDate }.map { HistoricalGlucoseValue(startDate: $0.startDate, quantity: $0.quantity) }
-                latestGlucoseDate = samples.last?.startDate
-            }
-            updateGroup.leave()
-        }
-        _ = updateGroup.wait(timeout: .distantFuture)
-
-        guard let lastGlucoseDate = latestGlucoseDate else {
-            dosingDecision.appendWarnings(warnings.value)
-            dosingDecision.appendError(.missingDataError(.glucose))
-            return (dosingDecision, .missingDataError(.glucose))
-        }
-
-        updateDynamicISFContext(latestGlucoseDate: lastGlucoseDate, logging: reason == .loop)
-
-        let retrospectiveStart = lastGlucoseDate.addingTimeInterval(-type(of: retrospectiveCorrection).retrospectionInterval)
-
-        let earliestEffectDate = Date(timeInterval: .hours(-24), since: now())
-        let nextCounteractionEffectDate = insulinCounteractionEffects.last?.endDate ?? earliestEffectDate
-        let insulinEffectStartDate = nextCounteractionEffectDate.addingTimeInterval(.minutes(-5))
-
-        if glucoseMomentumEffect == nil {
-            updateGroup.enter()
-            glucoseStore.getRecentMomentumEffect(for: now()) { (result) -> Void in
-                switch result {
-                case .failure(let error):
-                    self.logger.error("Failure getting recent momentum effect: %{public}@", String(describing: error))
-                    self.glucoseMomentumEffect = nil
-                    warnings.append(.fetchDataWarning(.glucoseMomentumEffect(error: error)))
-                case .success(let effects):
-                    self.glucoseMomentumEffect = effects
-                }
-                updateGroup.leave()
-            }
-        }
-
-        if insulinEffect == nil || insulinEffect?.first?.startDate ?? .distantFuture > insulinEffectStartDate {
-            self.logger.debug("Recomputing insulin effects")
-            updateGroup.enter()
-            getInsulinEffects(start: insulinEffectStartDate, basalDosingEnd: now(), context: dynamicISFContext) { (result) -> Void in
-                switch result {
-                case .failure(let error):
-                    self.logger.error("Could not fetch insulin effects: %{public}@", error.localizedDescription)
-                    self.insulinEffect = nil
-                    warnings.append(.fetchDataWarning(.insulinEffect(error: error)))
-                case .success(let effects):
-                    self.insulinEffect = effects
-                }
-
-                updateGroup.leave()
-            }
-        }
-
-        if insulinEffectIncludingPendingInsulin == nil {
-            updateGroup.enter()
-            getInsulinEffects(start: insulinEffectStartDate, basalDosingEnd: nil, context: dynamicISFContext) { (result) -> Void in
-                switch result {
-                case .failure(let error):
-                    self.logger.error("Could not fetch insulin effects including pending insulin: %{public}@", error.localizedDescription)
-                    self.insulinEffectIncludingPendingInsulin = nil
-                    warnings.append(.fetchDataWarning(.insulinEffectIncludingPendingInsulin(error: error)))
-                case .success(let effects):
-                    self.insulinEffectIncludingPendingInsulin = effects
-                }
-
-                updateGroup.leave()
-            }
-        }
-
-        _ = updateGroup.wait(timeout: .distantFuture)
-
-        if nextCounteractionEffectDate < lastGlucoseDate, let insulinEffect = insulinEffect {
-            updateGroup.enter()
-            self.logger.debug("Fetching counteraction effects after %{public}@", String(describing: nextCounteractionEffectDate))
-            glucoseStore.getCounteractionEffects(start: nextCounteractionEffectDate, end: nil, to: insulinEffect) { (result) in
-                switch result {
-                case .failure(let error):
-                    self.logger.error("Failure getting counteraction effects: %{public}@", String(describing: error))
-                    warnings.append(.fetchDataWarning(.insulinCounteractionEffect(error: error)))
-                case .success(let velocities):
-                    self.insulinCounteractionEffects.append(contentsOf: velocities)
-                }
-                self.insulinCounteractionEffects = self.insulinCounteractionEffects.filterDateRange(earliestEffectDate, nil)
-
-                updateGroup.leave()
-            }
-
-            _ = updateGroup.wait(timeout: .distantFuture)
-        }
-
-        if carbEffect == nil {
-            updateGroup.enter()
-            carbStore.getGlucoseEffects(
-                start: retrospectiveStart, end: nil,
-                effectVelocities: insulinCounteractionEffects
-            ) { (result) -> Void in
-                switch result {
-                case .failure(let error):
-                    self.logger.error("%{public}@", String(describing: error))
-                    self.carbEffect = nil
-                    self.recentCarbEntries = nil
-                    warnings.append(.fetchDataWarning(.carbEffect(error: error)))
-                case .success(let (entries, effects)):
-                    self.carbEffect = effects
-                    self.recentCarbEntries = entries
-                }
-
-                updateGroup.leave()
-            }
-        }
-
-        if carbsOnBoard == nil {
-            updateGroup.enter()
-            carbStore.carbsOnBoard(at: now(), effectVelocities: insulinCounteractionEffects) { (result) in
-                switch result {
-                case .failure(let error):
-                    switch error {
-                    case .noData:
-                        // when there is no data, carbs on board is set to 0
-                        self.carbsOnBoard = CarbValue(startDate: Date(), value: 0)
-                    default:
-                        self.carbsOnBoard = nil
-                        warnings.append(.fetchDataWarning(.carbsOnBoard(error: error)))
-                    }
-                case .success(let value):
-                    self.carbsOnBoard = value
-                }
-                updateGroup.leave()
-            }
-        }
-        updateGroup.enter()
-        doseStore.insulinOnBoard(at: now()) { result in
-            switch result {
-            case .failure(let error):
-                warnings.append(.fetchDataWarning(.insulinOnBoard(error: error)))
-            case .success(let insulinValue):
-                self.insulinOnBoard = insulinValue
-            }
-            updateGroup.leave()
-        }
-
-        _ = updateGroup.wait(timeout: .distantFuture)
-
-        if retrospectiveGlucoseDiscrepancies == nil {
-            do {
-                try updateRetrospectiveGlucoseEffect()
-            } catch let error {
-                logger.error("%{public}@", String(describing: error))
-                warnings.append(.fetchDataWarning(.retrospectiveGlucoseEffect(error: error)))
-            }
-        }
-        
         do {
-            try updateSuspendInsulinDeliveryEffect()
-        } catch let error {
-            logger.error("%{public}@", String(describing: error))
+            try await doseStore.addDoses([dose], from: nil)
+            self.notify(forChange: .insulin)
+        } catch {
+            logger.error("Error storing manual dose: %{public}@", error.localizedDescription)
         }
-
-        dosingDecision.appendWarnings(warnings.value)
-
-        dosingDecision.date = now()
-        dosingDecision.historicalGlucose = historicalGlucose
-        dosingDecision.carbsOnBoard = carbsOnBoard
-        dosingDecision.insulinOnBoard = self.insulinOnBoard
-        dosingDecision.glucoseTargetRangeSchedule = settings.effectiveGlucoseTargetRangeSchedule()
-
-        // These will be updated by updatePredictedGlucoseAndRecommendedDose, if possible
-        dosingDecision.predictedGlucose = predictedGlucoseIncludingPendingInsulin
-        dosingDecision.automaticDoseRecommendation = recommendedAutomaticDose?.recommendation
-
-        // If the glucose prediction hasn't changed, then nothing has changed, so just use pre-existing recommendations
-        guard predictedGlucose == nil else {
-
-            // If we still have a bolus in progress, then warn (unlikely, but possible if device comms fail)
-            if lastRequestedBolus != nil, dosingDecision.automaticDoseRecommendation == nil, dosingDecision.manualBolusRecommendation == nil {
-                dosingDecision.appendWarning(.bolusInProgress)
-            }
-
-            return (dosingDecision, nil)
-        }
-
-        return updatePredictedGlucoseAndRecommendedDose(with: dosingDecision, enactingAutomaticDose: enactingAutomaticDose)
     }
+
+    var currentDosingStrategy: AutomaticDosingStrategy {
+        dosingStrategySelectionEnabled ? settingsProvider.settings.automaticDosingStrategy : .automaticBolus
+    }
+
+    func algorithmExperiments(for dosingStrategy: AutomaticDosingStrategy, output: AlgorithmOutput<StoredCarbEntry>? = nil) -> [AlgorithmExperiment] {
+        AlgorithmExperiment.records(enabled: enabledAlgorithmExperiments, dosingStrategy: dosingStrategy,
+                                    volatilityBaseline: volatilityBaseline?.value, output: output)
+    }
+
+    /// The median σ5 over the last four weeks, for guard + runway's volatility band. Nil until there is a day of glucose.
+    func currentVolatilityBaseline(at date: Date) async -> Double? {
+        if let volatilityBaseline, abs(date.timeIntervalSince(volatilityBaseline.date)) < (volatilityBaseline.value == nil ? .hours(1) : .days(1)) {
+            return volatilityBaseline.value
+        }
+        do {
+            let glucose = try await glucoseStore.getGlucoseSamples(start: date.addingTimeInterval(.days(-28)), end: date)
+            let baseline = GlucoseVolatility.baseline(glucose)
+            volatilityBaseline = (baseline, date)
+            return baseline
+        } catch {
+            logger.error("Error fetching glucose for volatility baseline: %{public}@", error.localizedDescription)
+            return volatilityBaseline?.value
+        }
+    }
+
+    func storeManualBolusDosingDecision(_ bolusDosingDecision: BolusDosingDecision, withDate date: Date) async {
+        guard let dosingDecision = cycle.manualBolusDosingDecision(bolusDosingDecision, withDate: date) else { return }
+        Task { await dosingDecisionStore.storeDosingDecision(dosingDecision) }
+    }
+
 
     private func notify(forChange context: LoopUpdateContext) {
         NotificationCenter.default.post(name: .LoopDataUpdated,
@@ -1499,623 +744,25 @@ extension LoopDataManager {
         )
     }
 
-    /// Computes amount of insulin from boluses that have been issued and not confirmed, and
-    /// remaining insulin delivery from temporary basal rate adjustments above scheduled rate
-    /// that are still in progress.
-    ///
-    /// - Returns: The amount of pending insulin, in units
-    /// - Throws: LoopError.configurationError
-    private func getPendingInsulin() throws -> Double {
-        dispatchPrecondition(condition: .onQueue(dataAccessQueue))
+    /// Estimate glucose effects of suspending insulin delivery over duration of insulin action starting at the specified date
+    func insulinDeliveryEffect(at date: Date, insulinType: InsulinType) async throws -> [GlucoseEffect] {
+        let startSuspend = date
+        let insulinEffectDuration = insulinModel(for: insulinType).effectDuration
+        let endSuspend = startSuspend.addingTimeInterval(insulinEffectDuration)
 
-        guard let basalRates = basalRateScheduleApplyingOverrideHistory else {
-            throw LoopError.configurationError(.basalRateSchedule)
-        }
+        var suspendDoses: [BasalRelativeDose] = []
 
-        let pendingTempBasalInsulin: Double
-        let date = now()
+        let basal = try await settingsProvider.getBasalHistory(startDate: startSuspend, endDate: endSuspend)
+        let sensitivity = try await settingsProvider.getInsulinSensitivityHistory(startDate: startSuspend, endDate: endSuspend)
 
-        if let basalDeliveryState = basalDeliveryState, case .tempBasal(let lastTempBasal) = basalDeliveryState, lastTempBasal.endDate > date {
-            let normalBasalRate = basalRates.value(at: date)
-            let remainingTime = lastTempBasal.endDate.timeIntervalSince(date)
-            let remainingUnits = (lastTempBasal.unitsPerHour - normalBasalRate) * remainingTime.hours
-
-            pendingTempBasalInsulin = max(0, remainingUnits)
-        } else {
-            pendingTempBasalInsulin = 0
-        }
-
-        let pendingBolusAmount: Double = lastRequestedBolus?.programmedUnits ?? 0
-
-        // All outstanding potential insulin delivery
-        return pendingTempBasalInsulin + pendingBolusAmount
-    }
-
-    /// - Throws:
-    ///     - LoopError.missingDataError
-    ///     - LoopError.configurationError
-    ///     - LoopError.glucoseTooOld
-    ///     - LoopError.invalidFutureGlucose
-    ///     - LoopError.pumpDataTooOld
-    fileprivate func predictGlucose(
-        startingAt startingGlucoseOverride: GlucoseValue? = nil,
-        using inputs: PredictionInputEffect,
-        historicalInsulinEffect insulinEffectOverride: [GlucoseEffect]? = nil,
-        insulinCounteractionEffects insulinCounteractionEffectsOverride: [GlucoseEffectVelocity]? = nil,
-        historicalCarbEffect carbEffectOverride: [GlucoseEffect]? = nil,
-        retrospectiveGlucoseEffect retrospectiveGlucoseEffectOverride: [GlucoseEffect]? = nil,
-        potentialBolus: DoseEntry? = nil,
-        potentialCarbEntry: NewCarbEntry? = nil,
-        replacingCarbEntry replacedCarbEntry: StoredCarbEntry? = nil,
-        includingPendingInsulin: Bool = false,
-        includingPositiveVelocityAndRC: Bool = true,
-        enforcingPumpDataRecency: Bool = true
-    ) throws -> [PredictedGlucoseValue] {
-        dispatchPrecondition(condition: .onQueue(dataAccessQueue))
-
-        guard let glucose = startingGlucoseOverride ?? self.glucoseStore.latestGlucose else {
-            throw LoopError.missingDataError(.glucose)
-        }
-
-        let pumpStatusDate = doseStore.lastAddedPumpData
-        let lastGlucoseDate = glucose.startDate
-
-        guard now().timeIntervalSince(lastGlucoseDate) <= LoopCoreConstants.inputDataRecencyInterval else {
-            throw LoopError.glucoseTooOld(date: glucose.startDate)
-        }
-
-        guard lastGlucoseDate.timeIntervalSince(now()) <= LoopCoreConstants.futureGlucoseDataInterval else {
-            throw LoopError.invalidFutureGlucose(date: lastGlucoseDate)
-        }
-
-        guard !enforcingPumpDataRecency || now().timeIntervalSince(pumpStatusDate) <= LoopCoreConstants.inputDataRecencyInterval else {
-            throw LoopError.pumpDataTooOld(date: pumpStatusDate)
-        }
-
-        var momentum: [GlucoseEffect] = []
-        var retrospectiveGlucoseEffect = retrospectiveGlucoseEffectOverride ?? self.retrospectiveGlucoseEffect
-        var effects: [[GlucoseEffect]] = []
-
-        let insulinCounteractionEffects = insulinCounteractionEffectsOverride ?? self.insulinCounteractionEffects
-        if inputs.contains(.carbs) {
-            if let potentialCarbEntry = potentialCarbEntry {
-                let retrospectiveStart = lastGlucoseDate.addingTimeInterval(-type(of: retrospectiveCorrection).retrospectionInterval)
-
-                if potentialCarbEntry.startDate > lastGlucoseDate || recentCarbEntries?.isEmpty != false, replacedCarbEntry == nil {
-                    // The potential carb effect is independent and can be summed with the existing effect
-                    if let carbEffect = carbEffectOverride ?? self.carbEffect {
-                        effects.append(carbEffect)
-                    }
-
-                    let potentialCarbEffect = try carbStore.glucoseEffects(
-                        of: [potentialCarbEntry],
-                        startingAt: retrospectiveStart,
-                        endingAt: nil,
-                        effectVelocities: insulinCounteractionEffects
-                    )
-
-                    effects.append(potentialCarbEffect)
-                } else {
-                    var recentEntries = self.recentCarbEntries ?? []
-                    if let replacedCarbEntry = replacedCarbEntry, let index = recentEntries.firstIndex(of: replacedCarbEntry) {
-                        recentEntries.remove(at: index)
-                    }
-
-                    // If the entry is in the past or an entry is replaced, DCA and RC effects must be recomputed
-                    var entries = recentEntries.map { NewCarbEntry(quantity: $0.quantity, startDate: $0.startDate, foodType: nil, absorptionTime: $0.absorptionTime) }
-                    entries.append(potentialCarbEntry)
-                    entries.sort(by: { $0.startDate > $1.startDate })
-
-                    let potentialCarbEffect = try carbStore.glucoseEffects(
-                        of: entries,
-                        startingAt: retrospectiveStart,
-                        endingAt: nil,
-                        effectVelocities: insulinCounteractionEffects
-                    )
-
-                    effects.append(potentialCarbEffect)
-
-                    retrospectiveGlucoseEffect = computeRetrospectiveGlucoseEffect(startingAt: glucose, carbEffects: potentialCarbEffect)
-                }
-            } else if let carbEffect = carbEffectOverride ?? self.carbEffect {
-                effects.append(carbEffect)
-            }
-        }
-
-        if inputs.contains(.insulin) {
-            let computationInsulinEffect: [GlucoseEffect]?
-            if insulinEffectOverride != nil {
-                computationInsulinEffect = insulinEffectOverride
-            } else {
-                computationInsulinEffect = includingPendingInsulin ? self.insulinEffectIncludingPendingInsulin : self.insulinEffect
-            }
-
-            if let insulinEffect = computationInsulinEffect {
-                effects.append(insulinEffect)
-            }
-
-            if let potentialBolus = potentialBolus {
-                guard let sensitivity = insulinSensitivityScheduleApplyingOverrideHistory else {
-                    throw LoopError.configurationError(.insulinSensitivitySchedule)
-                }
-
-                let earliestEffectDate = Date(timeInterval: .hours(-24), since: now())
-                let nextEffectDate = insulinCounteractionEffects.last?.endDate ?? earliestEffectDate
-                let bolusEffect = [potentialBolus]
-                    .glucoseEffects(insulinModelProvider: doseStore.insulinModelProvider, longestEffectDuration: doseStore.longestEffectDuration, insulinSensitivity: dosingInsulinSensitivity(sensitivity, glucose: glucose.quantity).schedule)
-                    .filterDateRange(nextEffectDate, nil)
-                effects.append(bolusEffect)
-            }
-        }
-
-        if inputs.contains(.momentum), let momentumEffect = self.glucoseMomentumEffect {
-            if !includingPositiveVelocityAndRC, let netMomentum = momentumEffect.netEffect(), netMomentum.quantity.doubleValue(for: .milligramsPerDeciliter) > 0 {
-                momentum = []
-            } else {
-                momentum = momentumEffect
-            }
-        }
-
-        if inputs.contains(.retrospection) {
-            if !includingPositiveVelocityAndRC, let netRC = retrospectiveGlucoseEffect.netEffect(), netRC.quantity.doubleValue(for: .milligramsPerDeciliter) > 0 {
-                // positive RC is turned off
-            } else {
-                effects.append(retrospectiveGlucoseEffect)
-            }
-        }
-        
-        // Append effect of suspending insulin delivery when selected by the user on the Predicted Glucose screen (for information purposes only)
-        if inputs.contains(.suspend) {
-            effects.append(suspendInsulinDeliveryEffect)
-        }
-
-        var prediction = LoopMath.predictGlucose(startingAt: glucose, momentum: momentum, effects: effects)
-
-        // Dosing requires prediction entries at least as long as the insulin model duration.
-        // If our prediction is shorter than that, then extend it here.
-        let finalDate = glucose.startDate.addingTimeInterval(doseStore.longestEffectDuration)
-        if let last = prediction.last, last.startDate < finalDate {
-            prediction.append(PredictedGlucoseValue(startDate: finalDate, quantity: last.quantity))
-        }
-
-        return prediction
-    }
-
-    /// Whether the last update used Dynamic ISF; call from a `getLoopState` handler.
-    var isDynamicISFActive: Bool {
-        dispatchPrecondition(condition: .onQueue(dataAccessQueue))
-        return dynamicISFContext != nil
-    }
-
-    /// Display only, call from a `getLoopState` handler: the prediction as if Dynamic ISF were switched on or off. Insulin counteraction,
-    /// carb absorption and standard retrospective correction are recalculated with it (switching Dynamic ISF on turns IRC off).
-    func predictGlucose(dynamicISFEnabled: Bool, using inputs: PredictionInputEffect, includingPendingInsulin: Bool) throws -> DynamicISFPreview {
-        dispatchPrecondition(condition: .onQueue(dataAccessQueue))
-
-        let date = now()
-        guard dynamicISFEnabled != (dynamicISFContext != nil) else {
-            let prediction = try predictGlucose(using: inputs, includingPendingInsulin: includingPendingInsulin)
-            return DynamicISFPreview(prediction: prediction, value: dynamicISFContext?.value(at: date), inactiveReason: currentValueInactiveReason(dynamicISFContext, at: date))
-        }
-
-        guard let glucose = glucoseStore.latestGlucose else {
-            throw LoopError.missingDataError(.glucose)
-        }
-        guard let scheduledSensitivity = settings.insulinSensitivitySchedule else {
-            throw LoopError.configurationError(.insulinSensitivitySchedule)
-        }
-        guard let basalRateSchedule = settings.basalRateSchedule else {
-            throw LoopError.configurationError(.basalRateSchedule)
-        }
-        guard let targetRangeSchedule = settings.glucoseTargetRangeSchedule else {
-            throw LoopError.configurationError(.glucoseTargetRangeSchedule)
-        }
-
-        let (context, contextInactiveReason): (DynamicISFContext?, DynamicISFInactiveReason?) = dynamicISFEnabled ? previewDynamicISFContext(at: date) : (nil, nil)
-
-        let group = DispatchGroup()
-        let fetchInsulinEffects = { (start: Date, basalDosingEnd: Date?) throws -> [GlucoseEffect] in
-            var result: DoseStoreResult<[GlucoseEffect]>?
-            group.enter()
-            self.getInsulinEffects(start: start, basalDosingEnd: basalDosingEnd, context: context) {
-                result = $0
-                group.leave()
-            }
-            group.wait()
-            switch result {
-            case .success(let effects)?:
-                return effects
-            case .failure(let error)?:
-                throw error
-            case nil:
-                return []
-            }
-        }
-
-        // The full 24 hours, like after switching Dynamic ISF in the settings.
-        let earliestEffectDate = date.addingTimeInterval(.hours(-24))
-        let counteractionInsulinEffect = try fetchInsulinEffects(earliestEffectDate.addingTimeInterval(.minutes(-5)), date)
-        var counteractionEffects: [GlucoseEffectVelocity] = []
-        var counteractionError: Error?
-        group.enter()
-        glucoseStore.getCounteractionEffects(start: earliestEffectDate, end: nil, to: counteractionInsulinEffect) { result in
-            switch result {
-            case .failure(let error):
-                counteractionError = error
-            case .success(let velocities):
-                counteractionEffects = velocities.filterDateRange(earliestEffectDate, nil)
-            }
-            group.leave()
-        }
-        group.wait()
-        if let counteractionError {
-            throw counteractionError
-        }
-
-        let predictionInsulinEffect = try includingPendingInsulin
-            ? fetchInsulinEffects((counteractionEffects.last?.endDate ?? earliestEffectDate).addingTimeInterval(.minutes(-5)), nil)
-            : counteractionInsulinEffect
-
-        let carbEntrySensitivity: ((Date) -> HKQuantity?)? = context.map { previewContext in { previewContext.carbEntrySensitivity(at: $0) } }
-        let carbEffect = try carbStore.glucoseEffects(
-            of: recentCarbEntries ?? [],
-            startingAt: glucose.startDate.addingTimeInterval(-StandardRetrospectiveCorrection.retrospectionInterval),
-            endingAt: nil,
-            effectVelocities: counteractionEffects,
-            usingScheduledInsulinSensitivity: context == nil,
-            insulinSensitivityAtEntryStart: carbEntrySensitivity,
-            insulinSensitivityForFutureAbsorption: context?.futureCarbSensitivity
-        )
-
-        let discrepancies = counteractionEffects.subtracting(carbEffect, withUniformInterval: carbStore.delta)
-        let retrospectiveEffect = StandardRetrospectiveCorrection(effectDuration: LoopMath.retrospectiveCorrectionEffectDuration).computeEffect(
-            startingAt: glucose,
-            retrospectiveGlucoseDiscrepanciesSummed: discrepancies.combinedSums(of: LoopMath.retrospectiveCorrectionGroupingInterval * retrospectiveCorrectionGroupingIntervalMultiplier),
-            recencyInterval: LoopCoreConstants.inputDataRecencyInterval,
-            insulinSensitivity: scheduledSensitivity.quantity(at: glucose.startDate),
-            basalRate: basalRateSchedule.value(at: glucose.startDate),
-            correctionRange: targetRangeSchedule.quantityRange(at: glucose.startDate),
-            retrospectiveCorrectionGroupingInterval: LoopMath.retrospectiveCorrectionGroupingInterval
-        )
-
-        let prediction = try predictGlucose(
-            using: inputs,
-            historicalInsulinEffect: predictionInsulinEffect,
-            insulinCounteractionEffects: counteractionEffects,
-            historicalCarbEffect: carbEffect,
-            retrospectiveGlucoseEffect: retrospectiveEffect,
-            includingPendingInsulin: includingPendingInsulin
-        )
-        return DynamicISFPreview(prediction: prediction, value: context?.value(at: date), inactiveReason: contextInactiveReason ?? currentValueInactiveReason(context, at: date))
-    }
-
-    /// A context with the user's Dynamic ISF settings as if switched on (and IRC off), or why there is none.
-    private func previewDynamicISFContext(at date: Date) -> (DynamicISFContext?, DynamicISFInactiveReason?) {
-        var dynamicSettings = dynamicISFSettings()
-        dynamicSettings.isEnabled = true
-        let configuration = DynamicISFConfiguration(settings: dynamicSettings, integralRetrospectiveCorrectionEnabled: false, insulinType: pumpInsulinType)
-        if let reason = configuration.inactiveReason {
-            return (nil, reason)
-        }
-        guard let divisor = DynamicISFCalculator.insulinDivisor(for: configuration.insulinType),
-              let sensitivity = insulinSensitivityScheduleApplyingOverrideHistory,
-              let scheduledSensitivity = settings.insulinSensitivitySchedule,
-              let correctionRange = settings.effectiveGlucoseTargetRangeSchedule() else {
-            return (nil, .missingTherapySettings)
-        }
-        updateDynamicISFDailyTotalsIfNeeded(at: date)
-        guard let context = makeDynamicISFContext(at: date, settings: dynamicSettings, divisor: divisor, sensitivity: sensitivity, scheduledSensitivity: scheduledSensitivity, correctionRange: correctionRange, dailyTotals: dynamicISFDailyTotals.totals) else {
-            return (nil, .missingTotalDailyDose)
-        }
-        return (context, nil)
-    }
-
-    /// Why `context` leaves the profile's insulin sensitivity for a dose at `date`; nil without a context.
-    private func currentValueInactiveReason(_ context: DynamicISFContext?, at date: Date) -> DynamicISFInactiveReason? {
-        guard let context, context.value(at: date) == nil else {
-            return nil
-        }
-        return context.latestGlucose(at: date) == nil ? .missingGlucose : .missingTotalDailyDose
-    }
-
-    fileprivate func predictGlucoseFromManualGlucose(
-        _ glucose: NewGlucoseSample,
-        potentialBolus: DoseEntry?,
-        potentialCarbEntry: NewCarbEntry?,
-        replacingCarbEntry replacedCarbEntry: StoredCarbEntry?,
-        includingPendingInsulin: Bool,
-        considerPositiveVelocityAndRC: Bool
-    ) throws -> [PredictedGlucoseValue] {
-        let retrospectiveStart = glucose.date.addingTimeInterval(-type(of: retrospectiveCorrection).retrospectionInterval)
-        let earliestEffectDate = Date(timeInterval: .hours(-24), since: now())
-        let nextEffectDate = insulinCounteractionEffects.last?.endDate ?? earliestEffectDate
-        let insulinEffectStartDate = nextEffectDate.addingTimeInterval(.minutes(-5))
-
-        let updateGroup = DispatchGroup()
-        let effectCalculationError = Locked<Error?>(nil)
-
-        var insulinEffect: [GlucoseEffect]?
-        let basalDosingEnd = includingPendingInsulin ? nil : now()
-        updateGroup.enter()
-        getInsulinEffects(start: insulinEffectStartDate, basalDosingEnd: basalDosingEnd, context: dynamicISFContext) { result in
-            switch result {
-            case .failure(let error):
-                effectCalculationError.mutate { $0 = error }
-            case .success(let effects):
-                insulinEffect = effects
-            }
-
-            updateGroup.leave()
-        }
-
-        updateGroup.wait()
-
-        if let error = effectCalculationError.value {
-            throw error
-        }
-
-        var insulinCounteractionEffects = self.insulinCounteractionEffects
-        if nextEffectDate < glucose.date, let insulinEffect = insulinEffect {
-            updateGroup.enter()
-            glucoseStore.getGlucoseSamples(start: nextEffectDate, end: nil) { result in
-                switch result {
-                case .failure(let error):
-                    self.logger.error("Failure getting glucose samples: %{public}@", String(describing: error))
-                case .success(let samples):
-                    var samples = samples
-                    let manualSample = StoredGlucoseSample(sample: glucose.quantitySample)
-                    let insertionIndex = samples.partitioningIndex(where: { manualSample.startDate < $0.startDate })
-                    samples.insert(manualSample, at: insertionIndex)
-                    let velocities = self.glucoseStore.counteractionEffects(for: samples, to: insulinEffect)
-                    insulinCounteractionEffects.append(contentsOf: velocities)
-                }
-                insulinCounteractionEffects = insulinCounteractionEffects.filterDateRange(earliestEffectDate, nil)
-
-                updateGroup.leave()
-            }
-
-            updateGroup.wait()
-        }
-
-        var carbEffect: [GlucoseEffect]?
-        updateGroup.enter()
-        carbStore.getGlucoseEffects(
-            start: retrospectiveStart, end: nil,
-            effectVelocities: insulinCounteractionEffects
-        ) { result in
-            switch result {
-            case .failure(let error):
-                effectCalculationError.mutate { $0 = error }
-            case .success(let (_, effects)):
-                carbEffect = effects
-            }
-
-            updateGroup.leave()
-        }
-
-        updateGroup.wait()
-
-        if let error = effectCalculationError.value {
-            throw error
-        }
-
-        return try predictGlucose(
-            startingAt: glucose.quantitySample,
-            using: [.insulin, .carbs],
-            historicalInsulinEffect: insulinEffect,
-            insulinCounteractionEffects: insulinCounteractionEffects,
-            historicalCarbEffect: carbEffect,
-            potentialBolus: potentialBolus,
-            potentialCarbEntry: potentialCarbEntry,
-            replacingCarbEntry: replacedCarbEntry,
-            includingPendingInsulin: true,
-            includingPositiveVelocityAndRC: considerPositiveVelocityAndRC
-        )
-    }
-
-    fileprivate func recommendBolusForManualGlucose(_ glucose: NewGlucoseSample, consideringPotentialCarbEntry potentialCarbEntry: NewCarbEntry?, replacingCarbEntry replacedCarbEntry: StoredCarbEntry?, considerPositiveVelocityAndRC: Bool) throws -> ManualBolusRecommendation? {
-        guard lastRequestedBolus == nil else {
-            // Don't recommend changes if a bolus was just requested.
-            // Sending additional pump commands is not going to be
-            // successful in any case.
-            return nil
-        }
-
-        let pendingInsulin = try getPendingInsulin()
-        let shouldIncludePendingInsulin = pendingInsulin > 0
-        let prediction = try predictGlucoseFromManualGlucose(glucose, potentialBolus: nil, potentialCarbEntry: potentialCarbEntry, replacingCarbEntry: replacedCarbEntry, includingPendingInsulin: shouldIncludePendingInsulin, considerPositiveVelocityAndRC: considerPositiveVelocityAndRC)
-        return try recommendManualBolus(forPrediction: prediction, consideringPotentialCarbEntry: potentialCarbEntry)
-    }
-
-    /// - Throws: LoopError.missingDataError
-    fileprivate func recommendBolus(consideringPotentialCarbEntry potentialCarbEntry: NewCarbEntry?, replacingCarbEntry replacedCarbEntry: StoredCarbEntry?, considerPositiveVelocityAndRC: Bool) throws -> ManualBolusRecommendation? {
-        guard lastRequestedBolus == nil else {
-            // Don't recommend changes if a bolus was just requested.
-            // Sending additional pump commands is not going to be
-            // successful in any case.
-            return nil
-        }
-
-        let pendingInsulin = try getPendingInsulin()
-        let shouldIncludePendingInsulin = pendingInsulin > 0
-        let prediction = try predictGlucose(using: .all, potentialBolus: nil, potentialCarbEntry: potentialCarbEntry, replacingCarbEntry: replacedCarbEntry, includingPendingInsulin: shouldIncludePendingInsulin, includingPositiveVelocityAndRC: considerPositiveVelocityAndRC)
-        return try recommendBolusValidatingDataRecency(forPrediction: prediction, consideringPotentialCarbEntry: potentialCarbEntry)
-    }
-
-    /// - Throws:
-    ///     - LoopError.missingDataError
-    ///     - LoopError.glucoseTooOld
-    ///     - LoopError.invalidFutureGlucose
-    ///     - LoopError.pumpDataTooOld
-    ///     - LoopError.configurationError
-    fileprivate func recommendBolusValidatingDataRecency<Sample: GlucoseValue>(forPrediction predictedGlucose: [Sample],
-                                                                               consideringPotentialCarbEntry potentialCarbEntry: NewCarbEntry?) throws -> ManualBolusRecommendation? {
-        guard let glucose = glucoseStore.latestGlucose else {
-            throw LoopError.missingDataError(.glucose)
-        }
-
-        let pumpStatusDate = doseStore.lastAddedPumpData
-        let lastGlucoseDate = glucose.startDate
-
-        guard now().timeIntervalSince(lastGlucoseDate) <= LoopCoreConstants.inputDataRecencyInterval else {
-            throw LoopError.glucoseTooOld(date: glucose.startDate)
-        }
-
-        guard lastGlucoseDate.timeIntervalSince(now()) <= LoopCoreConstants.inputDataRecencyInterval else {
-            throw LoopError.invalidFutureGlucose(date: lastGlucoseDate)
-        }
-
-        guard now().timeIntervalSince(pumpStatusDate) <= LoopCoreConstants.inputDataRecencyInterval else {
-            throw LoopError.pumpDataTooOld(date: pumpStatusDate)
-        }
-
-        guard glucoseMomentumEffect != nil else {
-            throw LoopError.missingDataError(.momentumEffect)
-        }
-
-        guard carbEffect != nil else {
-            throw LoopError.missingDataError(.carbEffect)
-        }
-
-        guard insulinEffect != nil else {
-            throw LoopError.missingDataError(.insulinEffect)
-        }
-
-        return try recommendManualBolus(forPrediction: predictedGlucose, consideringPotentialCarbEntry: potentialCarbEntry)
-    }
-    
-    /// - Throws: LoopError.configurationError
-    private func recommendManualBolus<Sample: GlucoseValue>(forPrediction predictedGlucose: [Sample],
-                                                      consideringPotentialCarbEntry potentialCarbEntry: NewCarbEntry?) throws -> ManualBolusRecommendation? {
-        guard let glucoseTargetRange = settings.effectiveGlucoseTargetRangeSchedule(presumingMealEntry: potentialCarbEntry != nil) else {
-            throw LoopError.configurationError(.glucoseTargetRangeSchedule)
-        }
-        guard let insulinSensitivity = insulinSensitivityScheduleApplyingOverrideHistory else {
-            throw LoopError.configurationError(.insulinSensitivitySchedule)
-        }
-        guard let maxBolus = settings.maximumBolus else {
-            throw LoopError.configurationError(.maximumBolus)
-        }
-
-        guard lastRequestedBolus == nil
-        else {
-            // Don't recommend changes if a bolus was just requested.
-            // Sending additional pump commands is not going to be
-            // successful in any case.
-            DynamicISFState.shared.publishBolusValue(nil)
-            return nil
-        }
-
-        let volumeRounder = { (_ units: Double) in
-            return self.delegate?.roundBolusVolume(units: units) ?? units
-        }
-        
-        let model = doseStore.insulinModelProvider.model(for: pumpInsulinType)
-        let dosingSensitivity = dosingInsulinSensitivity(insulinSensitivity, glucose: predictedGlucose.first?.quantity)
-        DynamicISFState.shared.publishBolusValue(dosingSensitivity.value)
-
-        return predictedGlucose.recommendedManualBolus(
-            to: glucoseTargetRange,
-            at: now(),
-            suspendThreshold: settings.suspendThreshold?.quantity,
-            sensitivity: dosingSensitivity.schedule,
-            model: model,
-            pendingInsulin: 0, // Pending insulin is already reflected in the prediction
-            maxBolus: maxBolus,
-            volumeRounder: volumeRounder
-        )
-    }
-
-    /// Generates a correction effect based on how large the discrepancy is between the current glucose and its model predicted value.
-    ///
-    /// - Throws: LoopError.missingDataError
-    private func updateRetrospectiveGlucoseEffect() throws {
-        dispatchPrecondition(condition: .onQueue(dataAccessQueue))
-
-        // Get carb effects, otherwise clear effect and throw error
-        guard let carbEffects = self.carbEffect else {
-            retrospectiveGlucoseDiscrepancies = nil
-            retrospectiveGlucoseEffect = []
-            throw LoopError.missingDataError(.carbEffect)
-        }
-
-        // Get most recent glucose, otherwise clear effect and throw error
-        guard let glucose = self.glucoseStore.latestGlucose else {
-            retrospectiveGlucoseEffect = []
-            throw LoopError.missingDataError(.glucose)
-        }
-
-        // Get timeline of glucose discrepancies
-        retrospectiveGlucoseDiscrepancies = insulinCounteractionEffects.subtracting(carbEffects, withUniformInterval: carbStore.delta)
-
-        // Calculate retrospective correction
-        let insulinSensitivity = settings.insulinSensitivitySchedule!.quantity(at: glucose.startDate)
-        let basalRate = settings.basalRateSchedule!.value(at: glucose.startDate)
-        let correctionRange = settings.glucoseTargetRangeSchedule!.quantityRange(at: glucose.startDate)
-
-        retrospectiveGlucoseEffect = retrospectiveCorrection.computeEffect(
-            startingAt: glucose,
-            retrospectiveGlucoseDiscrepanciesSummed: retrospectiveGlucoseDiscrepanciesSummed,
-            recencyInterval: LoopCoreConstants.inputDataRecencyInterval,
-            insulinSensitivity: insulinSensitivity,
-            basalRate: basalRate,
-            correctionRange: correctionRange,
-            retrospectiveCorrectionGroupingInterval: LoopMath.retrospectiveCorrectionGroupingInterval
-        )
-    }
-
-    private func computeRetrospectiveGlucoseEffect(startingAt glucose: GlucoseValue, carbEffects: [GlucoseEffect]) -> [GlucoseEffect] {
-
-        let insulinSensitivity = settings.insulinSensitivitySchedule!.quantity(at: glucose.startDate)
-        let basalRate = settings.basalRateSchedule!.value(at: glucose.startDate)
-        let correctionRange = settings.glucoseTargetRangeSchedule!.quantityRange(at: glucose.startDate)
-
-        let retrospectiveGlucoseDiscrepancies = insulinCounteractionEffects.subtracting(carbEffects, withUniformInterval: carbStore.delta)
-        let retrospectiveGlucoseDiscrepanciesSummed = retrospectiveGlucoseDiscrepancies.combinedSums(of: LoopMath.retrospectiveCorrectionGroupingInterval * retrospectiveCorrectionGroupingIntervalMultiplier)
-        return retrospectiveCorrection.computeEffect(
-            startingAt: glucose,
-            retrospectiveGlucoseDiscrepanciesSummed: retrospectiveGlucoseDiscrepanciesSummed,
-            recencyInterval: LoopCoreConstants.inputDataRecencyInterval,
-            insulinSensitivity: insulinSensitivity,
-            basalRate: basalRate,
-            correctionRange: correctionRange,
-            retrospectiveCorrectionGroupingInterval: LoopMath.retrospectiveCorrectionGroupingInterval
-        )
-    }
-
-    /// Generates a glucose prediction effect of suspending insulin delivery over duration of insulin action starting at current date
-    ///
-    /// - Throws: LoopError.configurationError
-    private func updateSuspendInsulinDeliveryEffect() throws {
-        dispatchPrecondition(condition: .onQueue(dataAccessQueue))
-
-        // Get settings, otherwise clear effect and throw error
-        guard
-            let insulinSensitivity = insulinSensitivityScheduleApplyingOverrideHistory
-        else {
-            suspendInsulinDeliveryEffect = []
-            throw LoopError.configurationError(.insulinSensitivitySchedule)
-        }
-        guard
-            let basalRateSchedule = basalRateScheduleApplyingOverrideHistory
-        else {
-            suspendInsulinDeliveryEffect = []
-            throw LoopError.configurationError(.basalRateSchedule)
-        }
-        
-        let insulinModel = doseStore.insulinModelProvider.model(for: pumpInsulinType)
-        let insulinActionDuration = insulinModel.effectDuration
-
-        let startSuspend = now()
-        let endSuspend = startSuspend.addingTimeInterval(insulinActionDuration)
-        
-        var suspendDoses: [DoseEntry] = []
-        let basalItems = basalRateSchedule.between(start: startSuspend, end: endSuspend)
-        
         // Iterate over basal entries during suspension of insulin delivery
-        for (index, basalItem) in basalItems.enumerated() {
+        for (index, basalItem) in basal.enumerated() {
             var startSuspendDoseDate: Date
             var endSuspendDoseDate: Date
+
+            guard basalItem.endDate > startSuspend && basalItem.startDate < endSuspend else {
+                continue
+            }
 
             if index == 0 {
                 startSuspendDoseDate = startSuspend
@@ -2123,522 +770,61 @@ extension LoopDataManager {
                 startSuspendDoseDate = basalItem.startDate
             }
 
-            if index == basalItems.count - 1 {
+            if index == basal.count - 1 {
                 endSuspendDoseDate = endSuspend
             } else {
-                endSuspendDoseDate = basalItems[index + 1].startDate
+                endSuspendDoseDate = basal[index + 1].startDate
             }
 
-            let suspendDose = DoseEntry(type: .tempBasal, startDate: startSuspendDoseDate, endDate: endSuspendDoseDate, value: -basalItem.value, unit: DoseUnit.unitsPerHour)
-            
+            let suspendDose = BasalRelativeDose(
+                type: .basal(scheduledRate: basalItem.value),
+                startDate: startSuspendDoseDate,
+                endDate: endSuspendDoseDate,
+                volume: 0
+            )
+
             suspendDoses.append(suspendDose)
         }
-        
+
         // Calculate predicted glucose effect of suspending insulin delivery
-        suspendInsulinDeliveryEffect = suspendDoses.glucoseEffects(insulinModelProvider: doseStore.insulinModelProvider, longestEffectDuration: doseStore.longestEffectDuration, insulinSensitivity: dosingInsulinSensitivity(insulinSensitivity, glucose: nil).schedule).filterDateRange(startSuspend, endSuspend)
+        return suspendDoses.glucoseEffects(
+            insulinSensitivityHistoryMgdlPerUnit: sensitivity.algorithmMgdlSchedule()
+        ).filterDateRange(startSuspend, endSuspend).map(\.loopKit)
     }
 
-    /// Runs the glucose prediction on the latest effect data.
-    ///
-    /// - Throws:
-    ///     - LoopError.configurationError
-    ///     - LoopError.glucoseTooOld
-    ///     - LoopError.invalidFutureGlucose
-    ///     - LoopError.missingDataError
-    ///     - LoopError.pumpDataTooOld
-    private func updatePredictedGlucoseAndRecommendedDose(with dosingDecision: StoredDosingDecision, enactingAutomaticDose: Bool = true) -> (StoredDosingDecision, LoopError?) {
-        dispatchPrecondition(condition: .onQueue(dataAccessQueue))
+    func computeSimpleBolusRecommendation(at date: Date, mealCarbs: LoopQuantity?, manualGlucose: LoopQuantity?) -> BolusDosingDecision? {
 
-        var dosingDecision = dosingDecision
+        var dosingDecision = BolusDosingDecision(for: .simpleBolus)
 
-        self.logger.debug("Recomputing prediction and recommendations.")
-
-        let startDate = now()
-
-        guard let glucose = glucoseStore.latestGlucose else {
-            logger.error("Latest glucose missing")
-            dosingDecision.appendError(.missingDataError(.glucose))
-            return (dosingDecision, .missingDataError(.glucose))
-        }
-
-        var errors = [LoopError]()
-        var warnings = [LoopWarning]()
-
-        // When nothing is enacted the pump is deliberately left alone, so stale pump data must not abort
-        // the cycle; IOB still reflects every dose Loop itself commanded. This covers open loop as well as
-        // closed-loop cycles that fall between pump communication intervals.
-        let enforcePumpDataRecency = automaticDosingStatus.automaticDosingEnabled && enactingAutomaticDose
-
-        if startDate.timeIntervalSince(glucose.startDate) > LoopCoreConstants.inputDataRecencyInterval {
-            errors.append(.glucoseTooOld(date: glucose.startDate))
-        }
-
-        if glucose.startDate.timeIntervalSince(startDate) > LoopCoreConstants.inputDataRecencyInterval {
-            errors.append(.invalidFutureGlucose(date: glucose.startDate))
-        }
-
-        let pumpStatusDate = doseStore.lastAddedPumpData
-
-        if startDate.timeIntervalSince(pumpStatusDate) > LoopCoreConstants.inputDataRecencyInterval {
-            if enforcePumpDataRecency {
-                errors.append(.pumpDataTooOld(date: pumpStatusDate))
-            } else {
-                warnings.append(.pumpDataTooOldInDisplayOnlyCycle(date: pumpStatusDate))
-            }
-        }
-
-        let glucoseTargetRange = settings.effectiveGlucoseTargetRangeSchedule()
-        if glucoseTargetRange == nil {
-            errors.append(.configurationError(.glucoseTargetRangeSchedule))
-        }
-
-        let basalRateSchedule = basalRateScheduleApplyingOverrideHistory
-        if basalRateSchedule == nil {
-            errors.append(.configurationError(.basalRateSchedule))
-        }
-
-        let insulinSensitivity = insulinSensitivityScheduleApplyingOverrideHistory
-        if insulinSensitivity == nil {
-            errors.append(.configurationError(.insulinSensitivitySchedule))
-        }
-
-        if carbRatioScheduleApplyingOverrideHistory == nil {
-            errors.append(.configurationError(.carbRatioSchedule))
-        }
-
-        let maxBasal = settings.maximumBasalRatePerHour
-        if maxBasal == nil {
-            errors.append(.configurationError(.maximumBasalRatePerHour))
-        }
-
-        let maxBolus = settings.maximumBolus
-        if maxBolus == nil {
-            errors.append(.configurationError(.maximumBolus))
-        }
-
-        if glucoseMomentumEffect == nil {
-            errors.append(.missingDataError(.momentumEffect))
-        }
-
-        if carbEffect == nil {
-            errors.append(.missingDataError(.carbEffect))
-        }
-
-        if insulinEffect == nil {
-            errors.append(.missingDataError(.insulinEffect))
-        }
-
-        if insulinEffectIncludingPendingInsulin == nil {
-            errors.append(.missingDataError(.insulinEffectIncludingPendingInsulin))
-        }
-
-        if self.insulinOnBoard == nil {
-            errors.append(.missingDataError(.activeInsulin))
-        }
-
-        dosingDecision.appendWarnings(warnings)
-        dosingDecision.appendErrors(errors)
-        if let error = errors.first {
-            logger.error("%{public}@", String(describing: error))
-            return (dosingDecision, error)
-        }
-
-        var loopError: LoopError?
-        do {
-            let predictedGlucose = try predictGlucose(using: settings.enabledEffects, enforcingPumpDataRecency: enforcePumpDataRecency)
-            self.predictedGlucose = predictedGlucose
-            let predictedGlucoseIncludingPendingInsulin = try predictGlucose(using: settings.enabledEffects, includingPendingInsulin: true, enforcingPumpDataRecency: enforcePumpDataRecency)
-            self.predictedGlucoseIncludingPendingInsulin = predictedGlucoseIncludingPendingInsulin
-
-            dosingDecision.predictedGlucose = predictedGlucose
-
-            guard lastRequestedBolus == nil
-            else {
-                // Don't recommend changes if a bolus was just requested.
-                // Sending additional pump commands is not going to be
-                // successful in any case.
-                self.logger.debug("Not generating recommendations because bolus request is in progress.")
-                dosingDecision.appendWarning(.bolusInProgress)
-                return (dosingDecision, nil)
-            }
-
-            let rateRounder = { (_ rate: Double) in
-                return self.delegate?.roundBasalRate(unitsPerHour: rate) ?? rate
-            }
-
-            let lastTempBasal: DoseEntry?
-
-            if case .some(.tempBasal(let dose)) = basalDeliveryState {
-                lastTempBasal = dose
-            } else {
-                lastTempBasal = nil
-            }
-
-            let dosingRecommendation: AutomaticDoseRecommendation?
-            let dosingSensitivity = dosingInsulinSensitivity(insulinSensitivity!, glucose: predictedGlucose.first?.quantity).schedule
-
-            // automaticDosingIOBLimit calculated from the user entered maxBolus
-            let automaticDosingIOBLimit = maxBolus! * 2.0
-            let iobHeadroom = automaticDosingIOBLimit - self.insulinOnBoard!.value
-
-            switch settings.automaticDosingStrategy {
-            case .automaticBolus:
-                let volumeRounder = { (_ units: Double) in
-                    return self.delegate?.roundBolusVolume(units: units) ?? units
-                }
-
-                // Create dosing strategy based on user setting
-                let applicationFactorStrategy: ApplicationFactorStrategy = UserDefaults.standard.glucoseBasedApplicationFactorEnabled
-                    ? GlucoseBasedApplicationFactorStrategy()
-                    : ConstantApplicationFactorStrategy()
-
-                let correctionRangeSchedule = settings.effectiveGlucoseTargetRangeSchedule()
-
-                let effectiveBolusApplicationFactor = applicationFactorStrategy.calculateDosingFactor(
-                    for: glucose.quantity,
-                    correctionRangeSchedule: correctionRangeSchedule!,
-                    settings: settings
-                )
-
-                self.logger.debug(" *** Glucose: %{public}@, effectiveBolusApplicationFactor: %.2f", glucose.quantity.description, effectiveBolusApplicationFactor)
-                
-                // If a user customizes maxPartialApplicationFactor > 1; this respects maxBolus
-                let maxAutomaticBolus = min(iobHeadroom, maxBolus! * min(effectiveBolusApplicationFactor, 1.0))
-
-                dosingRecommendation = predictedGlucose.recommendedAutomaticDose(
-                    to: glucoseTargetRange!,
-                    at: predictedGlucose[0].startDate,
-                    suspendThreshold: settings.suspendThreshold?.quantity,
-                    sensitivity: dosingSensitivity,
-                    model: doseStore.insulinModelProvider.model(for: pumpInsulinType),
-                    basalRates: basalRateSchedule!,
-                    maxAutomaticBolus: maxAutomaticBolus,
-                    partialApplicationFactor: effectiveBolusApplicationFactor * self.timeBasedDoseApplicationFactor,
-                    lastTempBasal: lastTempBasal,
-                    volumeRounder: volumeRounder,
-                    rateRounder: rateRounder,
-                    isBasalRateScheduleOverrideActive: settings.scheduleOverride?.isBasalRateScheduleOverriden(at: startDate) == true
-                )
-            case .tempBasalOnly:
-
-                let temp = predictedGlucose.recommendedTempBasal(
-                    to: glucoseTargetRange!,
-                    at: predictedGlucose[0].startDate,
-                    suspendThreshold: settings.suspendThreshold?.quantity,
-                    sensitivity: dosingSensitivity,
-                    model: doseStore.insulinModelProvider.model(for: pumpInsulinType),
-                    basalRates: basalRateSchedule!,
-                    maxBasalRate: maxBasal!,
-                    additionalActiveInsulinClamp: iobHeadroom,
-                    lastTempBasal: lastTempBasal,
-                    rateRounder: rateRounder,
-                    isBasalRateScheduleOverrideActive: settings.scheduleOverride?.isBasalRateScheduleOverriden(at: startDate) == true
-                )
-                dosingRecommendation = AutomaticDoseRecommendation(basalAdjustment: temp)
-            }
-
-            if let dosingRecommendation = dosingRecommendation {
-                self.logger.default("Recommending dose: %{public}@ at %{public}@", String(describing: dosingRecommendation), String(describing: startDate))
-                recommendedAutomaticDose = (recommendation: dosingRecommendation, date: startDate)
-            } else {
-                self.logger.default("No dose recommended.")
-                recommendedAutomaticDose = nil
-            }
-            dosingDecision.automaticDoseRecommendation = recommendedAutomaticDose?.recommendation
-        } catch let error {
-            loopError = error as? LoopError ?? .unknownError(error)
-            if let loopError = loopError {
-                logger.error("Error attempting to predict glucose: %{public}@", String(describing: loopError))
-                dosingDecision.appendError(loopError)
-            }
-        }
-
-        return (dosingDecision, loopError)
-    }
-
-    /// *This method should only be called from the `dataAccessQueue`*
-    private func enactRecommendedAutomaticDose() -> LoopError? {
-        dispatchPrecondition(condition: .onQueue(dataAccessQueue))
-
-        guard let recommendedDose = self.recommendedAutomaticDose else {
+        // Determine activeInsulin
+        let activeInsulin: LoopQuantity
+        if let iob = displayState.activeInsulin?.value {
+            activeInsulin = LoopQuantity.init(unit: .internationalUnit, doubleValue: iob)
+        } else if let input = displayState.input {
+            let basal = input.basal
+            let dosesRelativeToBasal: [BasalRelativeDose] = input.doses.annotated(with: basal)
+            let iob = dosesRelativeToBasal.insulinOnBoard(at: date)
+            activeInsulin = LoopQuantity.init(unit: .internationalUnit, doubleValue: iob)
+        } else {
             return nil
         }
-
-        guard abs(recommendedDose.date.timeIntervalSince(now())) < TimeInterval(minutes: 5) else {
-            return LoopError.recommendationExpired(date: recommendedDose.date)
-        }
         
-        if case .suspended = basalDeliveryState {
-            return LoopError.pumpSuspended
-        }
 
-        let updateGroup = DispatchGroup()
-        updateGroup.enter()
-        var delegateError: LoopError?
-
-        delegate?.loopDataManager(self, didRecommend: recommendedDose) { (error) in
-            delegateError = error
-            updateGroup.leave()
-        }
-        updateGroup.wait()
-
-        if delegateError == nil {
-            self.recommendedAutomaticDose = nil
-        }
-        
-        return delegateError
-    }
-    
-    /// Ensures that the current temp basal is at or below the proposed max temp basal, and if not, cancel it before proceeding.
-    /// Calls the completion with `nil` if successful, or an `error` if canceling the active temp basal fails.
-    func maxTempBasalSavePreflight(unitsPerHour: Double?, completion: @escaping (_ error: Error?) -> Void) {
-        guard let unitsPerHour = unitsPerHour else {
-            completion(nil)
-            return 
-        }
-        dataAccessQueue.async {
-            switch self.basalDeliveryState {
-            case .some(.tempBasal(let dose)):
-                if dose.unitsPerHour > unitsPerHour {
-                    // Temp basal is higher than proposed rate, so should cancel
-                    self.cancelActiveTempBasal(for: .maximumBasalRateChanged, completion: completion)
-                } else {
-                    completion(nil)
-                }
-            default:
-                completion(nil)
-            }
-        }
-    }
-}
-
-/// Describes a view into the loop state
-protocol LoopState {
-    /// The last-calculated carbs on board
-    var carbsOnBoard: CarbValue? { get }
-    
-    /// The last-calculated insulin on board
-    var insulinOnBoard: InsulinValue? { get }
-
-    /// An error in the current state of the loop, or one that happened during the last attempt to loop.
-    var error: LoopError? { get }
-
-    /// A timeline of average velocity of glucose change counteracting predicted insulin effects
-    var insulinCounteractionEffects: [GlucoseEffectVelocity] { get }
-
-    /// The calculated timeline of predicted glucose values
-    var predictedGlucose: [PredictedGlucoseValue]? { get }
-
-    /// The calculated timeline of predicted glucose values, including the effects of pending insulin
-    var predictedGlucoseIncludingPendingInsulin: [PredictedGlucoseValue]? { get }
-
-    /// The recommended temp basal based on predicted glucose
-    var recommendedAutomaticDose: (recommendation: AutomaticDoseRecommendation, date: Date)? { get }
-
-    /// The difference in predicted vs actual glucose over a recent period
-    var retrospectiveGlucoseDiscrepancies: [GlucoseChange]? { get }
-
-    /// The total corrective glucose effect from retrospective correction
-    var totalRetrospectiveCorrection: HKQuantity? { get }
-
-    /// Calculates a new prediction from the current data using the specified effect inputs
-    ///
-    /// This method is intended for visualization purposes only, not dosing calculation. No validation of input data is done.
-    ///
-    /// - Parameter inputs: The effect inputs to include
-    /// - Parameter potentialBolus: A bolus under consideration for which to include effects in the prediction
-    /// - Parameter potentialCarbEntry: A carb entry under consideration for which to include effects in the prediction
-    /// - Parameter replacedCarbEntry: An existing carb entry replaced by `potentialCarbEntry`
-    /// - Parameter includingPendingInsulin: If `true`, the returned prediction will include the effects of scheduled but not yet delivered insulin
-    /// - Parameter considerPositiveVelocityAndRC: Positive velocity and positive retrospective correction will not be used if this is false.
-    /// - Returns: An timeline of predicted glucose values
-    /// - Throws: LoopError.missingDataError if prediction cannot be computed
-    func predictGlucose(using inputs: PredictionInputEffect, potentialBolus: DoseEntry?, potentialCarbEntry: NewCarbEntry?, replacingCarbEntry replacedCarbEntry: StoredCarbEntry?, includingPendingInsulin: Bool, considerPositiveVelocityAndRC: Bool) throws -> [PredictedGlucoseValue]
-
-    /// Calculates a new prediction from a manual glucose entry in the context of a meal entry
-    ///
-    /// - Parameter glucose: The unstored manual glucose entry
-    /// - Parameter potentialBolus: A bolus under consideration for which to include effects in the prediction
-    /// - Parameter potentialCarbEntry: A carb entry under consideration for which to include effects in the prediction
-    /// - Parameter replacedCarbEntry: An existing carb entry replaced by `potentialCarbEntry`
-    /// - Parameter includingPendingInsulin: If `true`, the returned prediction will include the effects of scheduled but not yet delivered insulin
-    /// - Parameter considerPositiveVelocityAndRC: Positive velocity and positive retrospective correction will not be used if this is false.
-    /// - Returns: A timeline of predicted glucose values
-    func predictGlucoseFromManualGlucose(
-        _ glucose: NewGlucoseSample,
-        potentialBolus: DoseEntry?,
-        potentialCarbEntry: NewCarbEntry?,
-        replacingCarbEntry replacedCarbEntry: StoredCarbEntry?,
-        includingPendingInsulin: Bool,
-        considerPositiveVelocityAndRC: Bool
-    ) throws -> [PredictedGlucoseValue]
-
-    /// Computes the recommended bolus for correcting a glucose prediction, optionally considering a potential carb entry.
-    /// - Parameter potentialCarbEntry: A carb entry under consideration for which to include effects in the prediction
-    /// - Parameter replacedCarbEntry: An existing carb entry replaced by `potentialCarbEntry`
-    /// - Parameter considerPositiveVelocityAndRC: Positive velocity and positive retrospective correction will not be used if this is false.
-    /// - Returns: A bolus recommendation, or `nil` if not applicable
-    /// - Throws: LoopError.missingDataError if recommendation cannot be computed
-    func recommendBolus(consideringPotentialCarbEntry potentialCarbEntry: NewCarbEntry?, replacingCarbEntry replacedCarbEntry: StoredCarbEntry?, considerPositiveVelocityAndRC: Bool) throws -> ManualBolusRecommendation?
-
-    /// Computes the recommended bolus for correcting a glucose prediction derived from a manual glucose entry, optionally considering a potential carb entry.
-    /// - Parameter glucose: The unstored manual glucose entry
-    /// - Parameter potentialCarbEntry: A carb entry under consideration for which to include effects in the prediction
-    /// - Parameter replacedCarbEntry: An existing carb entry replaced by `potentialCarbEntry`
-    /// - Parameter considerPositiveVelocityAndRC: Positive velocity and positive retrospective correction will not be used if this is false.
-    /// - Returns: A bolus recommendation, or `nil` if not applicable
-    /// - Throws: LoopError.configurationError if recommendation cannot be computed
-    func recommendBolusForManualGlucose(_ glucose: NewGlucoseSample, consideringPotentialCarbEntry potentialCarbEntry: NewCarbEntry?, replacingCarbEntry replacedCarbEntry: StoredCarbEntry?, considerPositiveVelocityAndRC: Bool) throws -> ManualBolusRecommendation?
-}
-
-extension LoopState {
-    /// Calculates a new prediction from the current data using the specified effect inputs
-    ///
-    /// This method is intended for visualization purposes only, not dosing calculation. No validation of input data is done.
-    ///
-    /// - Parameter inputs: The effect inputs to include
-    /// - Parameter includingPendingInsulin: If `true`, the returned prediction will include the effects of scheduled but not yet delivered insulin
-    /// - Returns: An timeline of predicted glucose values
-    /// - Throws: LoopError.missingDataError if prediction cannot be computed
-    func predictGlucose(using inputs: PredictionInputEffect, includingPendingInsulin: Bool = false) throws -> [GlucoseValue] {
-        try predictGlucose(using: inputs, potentialBolus: nil, potentialCarbEntry: nil, replacingCarbEntry: nil, includingPendingInsulin: includingPendingInsulin, considerPositiveVelocityAndRC: true)
-    }
-}
-
-
-extension LoopDataManager {
-    private struct LoopStateView: LoopState {
-
-        private let loopDataManager: LoopDataManager
-        private let updateError: LoopError?
-
-        init(loopDataManager: LoopDataManager, updateError: LoopError?) {
-            self.loopDataManager = loopDataManager
-            self.updateError = updateError
-        }
-
-        var carbsOnBoard: CarbValue? {
-            dispatchPrecondition(condition: .onQueue(loopDataManager.dataAccessQueue))
-            return loopDataManager.carbsOnBoard
-        }
-        
-        var insulinOnBoard: InsulinValue? {
-            dispatchPrecondition(condition: .onQueue(loopDataManager.dataAccessQueue))
-            return loopDataManager.insulinOnBoard
-        }
-
-        var error: LoopError? {
-            dispatchPrecondition(condition: .onQueue(loopDataManager.dataAccessQueue))
-            return updateError ?? loopDataManager.lastLoopError
-        }
-
-        var insulinCounteractionEffects: [GlucoseEffectVelocity] {
-            dispatchPrecondition(condition: .onQueue(loopDataManager.dataAccessQueue))
-            return loopDataManager.insulinCounteractionEffects
-        }
-
-        var predictedGlucose: [PredictedGlucoseValue]? {
-            dispatchPrecondition(condition: .onQueue(loopDataManager.dataAccessQueue))
-            return loopDataManager.predictedGlucose
-        }
-
-        var predictedGlucoseIncludingPendingInsulin: [PredictedGlucoseValue]? {
-            dispatchPrecondition(condition: .onQueue(loopDataManager.dataAccessQueue))
-            return loopDataManager.predictedGlucoseIncludingPendingInsulin
-        }
-
-        var recommendedAutomaticDose: (recommendation: AutomaticDoseRecommendation, date: Date)? {
-            dispatchPrecondition(condition: .onQueue(loopDataManager.dataAccessQueue))
-            guard loopDataManager.lastRequestedBolus == nil else {
-                return nil
-            }
-            return loopDataManager.recommendedAutomaticDose
-        }
-
-        var retrospectiveGlucoseDiscrepancies: [GlucoseChange]? {
-            dispatchPrecondition(condition: .onQueue(loopDataManager.dataAccessQueue))
-            return loopDataManager.retrospectiveGlucoseDiscrepanciesSummed
-        }
-
-        var totalRetrospectiveCorrection: HKQuantity? {
-            dispatchPrecondition(condition: .onQueue(loopDataManager.dataAccessQueue))
-            return loopDataManager.retrospectiveCorrection.totalGlucoseCorrectionEffect
-        }
-
-        func predictGlucose(using inputs: PredictionInputEffect, potentialBolus: DoseEntry?, potentialCarbEntry: NewCarbEntry?, replacingCarbEntry replacedCarbEntry: StoredCarbEntry?, includingPendingInsulin: Bool, considerPositiveVelocityAndRC: Bool) throws -> [PredictedGlucoseValue] {
-            dispatchPrecondition(condition: .onQueue(loopDataManager.dataAccessQueue))
-            return try loopDataManager.predictGlucose(using: inputs, potentialBolus: potentialBolus, potentialCarbEntry: potentialCarbEntry, replacingCarbEntry: replacedCarbEntry, includingPendingInsulin: includingPendingInsulin, includingPositiveVelocityAndRC: considerPositiveVelocityAndRC)
-        }
-
-        func predictGlucoseFromManualGlucose(
-            _ glucose: NewGlucoseSample,
-            potentialBolus: DoseEntry?,
-            potentialCarbEntry: NewCarbEntry?,
-            replacingCarbEntry replacedCarbEntry: StoredCarbEntry?,
-            includingPendingInsulin: Bool,
-            considerPositiveVelocityAndRC: Bool
-        ) throws -> [PredictedGlucoseValue] {
-            dispatchPrecondition(condition: .onQueue(loopDataManager.dataAccessQueue))
-            return try loopDataManager.predictGlucoseFromManualGlucose(glucose, potentialBolus: potentialBolus, potentialCarbEntry: potentialCarbEntry, replacingCarbEntry: replacedCarbEntry, includingPendingInsulin: includingPendingInsulin, considerPositiveVelocityAndRC: considerPositiveVelocityAndRC)
-        }
-
-        func recommendBolus(consideringPotentialCarbEntry potentialCarbEntry: NewCarbEntry?, replacingCarbEntry replacedCarbEntry: StoredCarbEntry?, considerPositiveVelocityAndRC: Bool) throws -> ManualBolusRecommendation? {
-            dispatchPrecondition(condition: .onQueue(loopDataManager.dataAccessQueue))
-            return try loopDataManager.recommendBolus(consideringPotentialCarbEntry: potentialCarbEntry, replacingCarbEntry: replacedCarbEntry, considerPositiveVelocityAndRC: considerPositiveVelocityAndRC)
-        }
-
-        func recommendBolusForManualGlucose(_ glucose: NewGlucoseSample, consideringPotentialCarbEntry potentialCarbEntry: NewCarbEntry?, replacingCarbEntry replacedCarbEntry: StoredCarbEntry?, considerPositiveVelocityAndRC: Bool) throws -> ManualBolusRecommendation? {
-            dispatchPrecondition(condition: .onQueue(loopDataManager.dataAccessQueue))
-            return try loopDataManager.recommendBolusForManualGlucose(glucose, consideringPotentialCarbEntry: potentialCarbEntry, replacingCarbEntry: replacedCarbEntry, considerPositiveVelocityAndRC: considerPositiveVelocityAndRC)
-        }
-    }
-
-    /// Executes a closure with access to the current state of the loop.
-    ///
-    /// This operation is performed asynchronously and the closure will be executed on an arbitrary background queue.
-    ///
-    /// - Parameter handler: A closure called when the state is ready
-    /// - Parameter manager: The loop manager
-    /// - Parameter state: The current state of the manager. This is invalid to access outside of the closure.
-    func getLoopState(_ handler: @escaping (_ manager: LoopDataManager, _ state: LoopState) -> Void) {
-        dataAccessQueue.async {
-            let (_, updateError) = self.update(for: .getLoopState)
-
-            handler(self, LoopStateView(loopDataManager: self, updateError: updateError))
-        }
-    }
-    
-    func generateSimpleBolusRecommendation(at date: Date, mealCarbs: HKQuantity?, manualGlucose: HKQuantity?) -> BolusDosingDecision? {
-        
-        var dosingDecision = BolusDosingDecision(for: .simpleBolus)
-        
-        var activeInsulin: Double? = nil
-        let semaphore = DispatchSemaphore(value: 0)
-        doseStore.insulinOnBoard(at: Date()) { (result) in
-            if case .success(let iobValue) = result {
-                activeInsulin = iobValue.value
-                dosingDecision.insulinOnBoard = iobValue
-            }
-            semaphore.signal()
-        }
-        semaphore.wait()
-        
-        guard let iob = activeInsulin,
-            let suspendThreshold = settings.suspendThreshold?.quantity,
-            let carbRatioSchedule = carbStore.carbRatioScheduleApplyingOverrideHistory,
-            let correctionRangeSchedule = settings.effectiveGlucoseTargetRangeSchedule(presumingMealEntry: mealCarbs != nil),
-            let sensitivitySchedule = insulinSensitivityScheduleApplyingOverrideHistory
+        guard let suspendThreshold = settingsProvider.settings.suspendThreshold?.quantity,
+              let carbRatioSchedule = temporaryPresetsManager.carbRatioScheduleApplyingOverrideHistory,
+              let correctionRangeSchedule = temporaryPresetsManager.effectiveCorrectionRangeSchedule(presumingMealEntry: mealCarbs != nil),
+              let sensitivitySchedule = temporaryPresetsManager.insulinSensitivityScheduleApplyingOverrideHistory
         else {
             // Settings incomplete; should never get here; remove when therapy settings non-optional
             return nil
         }
-        
-        if let scheduleOverride = settings.scheduleOverride, !scheduleOverride.hasFinished() {
-            dosingDecision.scheduleOverride = settings.scheduleOverride
+
+        if let scheduleOverride = temporaryPresetsManager.scheduleOverride, !scheduleOverride.hasFinished() {
+            dosingDecision.scheduleOverride = temporaryPresetsManager.scheduleOverride
         }
 
         dosingDecision.glucoseTargetRangeSchedule = correctionRangeSchedule
-        
+
         var notice: BolusRecommendationNotice? = nil
         if let manualGlucose = manualGlucose {
             let glucoseValue = SimpleGlucoseValue(startDate: date, quantity: manualGlucose)
@@ -2651,129 +837,25 @@ extension LoopDataManager {
                 }
             }
         }
-        
+
         let bolusAmount = SimpleBolusCalculator.recommendedInsulin(
             mealCarbs: mealCarbs,
             manualGlucose: manualGlucose,
-            activeInsulin: HKQuantity.init(unit: .internationalUnit(), doubleValue: iob),
+            activeInsulin: activeInsulin,
             carbRatioSchedule: carbRatioSchedule,
             correctionRangeSchedule: correctionRangeSchedule,
             sensitivitySchedule: sensitivitySchedule,
             at: date)
-        
-        dosingDecision.manualBolusRecommendation = ManualBolusRecommendationWithDate(recommendation: ManualBolusRecommendation(amount: bolusAmount.doubleValue(for: .internationalUnit()), pendingInsulin: 0, notice: notice),
-                                                                                     date: Date())
-        
+
+        dosingDecision.manualBolusRecommendation = ManualBolusRecommendationWithDate(
+            recommendation: ManualBolusRecommendation(amount: bolusAmount.doubleValue(for: .internationalUnit), notice: notice),
+            date: now
+        )
+
         return dosingDecision
     }
-}
 
-extension LoopDataManager {
-    /// Generates a diagnostic report about the current state
-    ///
-    /// This operation is performed asynchronously and the completion will be executed on an arbitrary background queue.
-    ///
-    /// - parameter completion: A closure called once the report has been generated. The closure takes a single argument of the report string.
-    func generateDiagnosticReport(_ completion: @escaping (_ report: String) -> Void) {
-        getLoopState { (manager, state) in
 
-            var entries: [String] = [
-                "## LoopDataManager",
-                "settings: \(String(reflecting: manager.settings))",
-
-                "insulinCounteractionEffects: [",
-                "* GlucoseEffectVelocity(start, end, mg/dL/min)",
-                manager.insulinCounteractionEffects.reduce(into: "", { (entries, entry) in
-                    entries.append("* \(entry.startDate), \(entry.endDate), \(entry.quantity.doubleValue(for: GlucoseEffectVelocity.unit))\n")
-                }),
-                "]",
-
-                "insulinEffect: [",
-                "* GlucoseEffect(start, mg/dL)",
-                (manager.insulinEffect ?? []).reduce(into: "", { (entries, entry) in
-                    entries.append("* \(entry.startDate), \(entry.quantity.doubleValue(for: .milligramsPerDeciliter))\n")
-                }),
-                "]",
-
-                "carbEffect: [",
-                "* GlucoseEffect(start, mg/dL)",
-                (manager.carbEffect ?? []).reduce(into: "", { (entries, entry) in
-                    entries.append("* \(entry.startDate), \(entry.quantity.doubleValue(for: .milligramsPerDeciliter))\n")
-                }),
-                "]",
-
-                "predictedGlucose: [",
-                "* PredictedGlucoseValue(start, mg/dL)",
-                (state.predictedGlucoseIncludingPendingInsulin ?? []).reduce(into: "", { (entries, entry) in
-                    entries.append("* \(entry.startDate), \(entry.quantity.doubleValue(for: .milligramsPerDeciliter))\n")
-                }),
-                "]",
-
-                "integralRetrospectiveCorrectionEnabled: \(UserDefaults.standard.integralRetrospectiveCorrectionEnabled)",
-                
-                "retrospectiveGlucoseDiscrepancies: [",
-                "* GlucoseEffect(start, mg/dL)",
-                (manager.retrospectiveGlucoseDiscrepancies ?? []).reduce(into: "", { (entries, entry) in
-                    entries.append("* \(entry.startDate), \(entry.quantity.doubleValue(for: .milligramsPerDeciliter))\n")
-                }),
-                "]",
-
-                "retrospectiveGlucoseDiscrepanciesSummed: [",
-                "* GlucoseChange(start, end, mg/dL)",
-                (manager.retrospectiveGlucoseDiscrepanciesSummed ?? []).reduce(into: "", { (entries, entry) in
-                    entries.append("* \(entry.startDate), \(entry.endDate), \(entry.quantity.doubleValue(for: .milligramsPerDeciliter))\n")
-                }),
-                "]",
-
-                "glucoseMomentumEffect: \(manager.glucoseMomentumEffect ?? [])",
-                "retrospectiveGlucoseEffect: \(manager.retrospectiveGlucoseEffect)",
-                "recommendedAutomaticDose: \(String(describing: state.recommendedAutomaticDose))",
-                "lastBolus: \(String(describing: manager.lastRequestedBolus))",
-                "lastLoopCompleted: \(String(describing: manager.lastLoopCompleted))",
-                "basalDeliveryState: \(String(describing: manager.basalDeliveryState))",
-                "carbsOnBoard: \(String(describing: state.carbsOnBoard))",
-                "insulinOnBoard: \(String(describing: manager.insulinOnBoard))",
-                "error: \(String(describing: state.error))",
-                "overrideInUserDefaults: \(String(describing: UserDefaults.appGroup?.intentExtensionOverrideToSet))",
-                "glucoseBasedApplicationFactorEnabled: \(UserDefaults.standard.glucoseBasedApplicationFactorEnabled)",
-                "",
-                String(reflecting: self.retrospectiveCorrection),
-                "",
-            ]
-
-            self.glucoseStore.generateDiagnosticReport { (report) in
-                entries.append(report)
-                entries.append("")
-
-                self.carbStore.generateDiagnosticReport { (report) in
-                    entries.append(report)
-                    entries.append("")
-
-                    self.doseStore.generateDiagnosticReport { (report) in
-                        entries.append(report)
-                        entries.append("")
-                        
-                        self.mealDetectionManager.generateDiagnosticReport { report in
-                            entries.append(report)
-                            entries.append("")
-                            
-                            UNUserNotificationCenter.current().generateDiagnosticReport { (report) in
-                                entries.append(report)
-                                entries.append("")
-
-                                UIDevice.current.generateDiagnosticReport { (report) in
-                                    entries.append(report)
-                                    entries.append("")
-
-                                    completion(entries.joined(separator: "\n"))
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
 }
 
 
@@ -2784,13 +866,13 @@ enum AutomaticDoseUrgency: Equatable {
     /// Suspend, or stopping a running temp basal above scheduled basal: bypasses the interval.
     case urgent
 
-    init(recommendation: AutomaticDoseRecommendation?, runningTempBasal: DoseEntry?, scheduledBasalRate: Double, at date: Date) {
-        guard let recommendation else {
-            self = .noDose
-            return
-        }
-        guard let basalAdjustment = recommendation.basalAdjustment else {
-            self = (recommendation.bolusUnits ?? 0) > 0 ? .canWait : .noDose
+    /// - Parameters:
+    ///   - basalAdjustment: The temp basal command the cycle would send; nil when the running temp
+    ///     already serves. A zero duration (`.cancel`) returns to scheduled basal.
+    ///   - bolusUnits: The automatic bolus the cycle would send.
+    init(basalAdjustment: TempBasalRecommendation?, bolusUnits: Double?, runningTempBasal: DoseEntry?, scheduledBasalRate: Double, at date: Date) {
+        guard let basalAdjustment else {
+            self = (bolusUnits ?? 0) > 0 ? .canWait : .noDose
             return
         }
 
@@ -2808,52 +890,8 @@ enum AutomaticDoseUrgency: Equatable {
     }
 }
 
-extension Notification.Name {
-    static let LoopDataUpdated = Notification.Name(rawValue: "com.loopkit.Loop.LoopDataUpdated")
-    static let LoopRunning = Notification.Name(rawValue: "com.loopkit.Loop.LoopRunning")
-    static let LoopCompleted = Notification.Name(rawValue: "com.loopkit.Loop.LoopCompleted")
-}
-
-protocol LoopDataManagerDelegate: AnyObject {
-
-    /// Informs the delegate that an immediate basal change is recommended
-    ///
-    /// - Parameters:
-    ///   - manager: The manager
-    ///   - basal: The new recommended basal
-    ///   - completion: A closure called once on completion. Will be passed a non-null error if acting on the recommendation fails.
-    ///   - result: The enacted basal
-    func loopDataManager(_ manager: LoopDataManager, didRecommend automaticDose: (recommendation: AutomaticDoseRecommendation, date: Date), completion: @escaping (LoopError?) -> Void) -> Void
-
-    /// Asks the delegate to round a recommended basal rate to a supported rate
-    ///
-    /// - Parameters:
-    ///   - rate: The recommended rate in U/hr
-    /// - Returns: a supported rate of delivery in Units/hr. The rate returned should not be larger than the passed in rate.
-    func roundBasalRate(unitsPerHour: Double) -> Double
-    
-    /// Asks the delegate to estimate the duration to deliver the bolus.
-    ///
-    /// - Parameters:
-    ///   - bolusUnits: size of the bolus in U
-    /// - Returns: the estimated time it will take to deliver bolus
-    func loopDataManager(_ manager: LoopDataManager, estimateBolusDuration bolusUnits: Double) -> TimeInterval?
-    
-    /// Asks the delegate to round a recommended bolus volume to a supported volume
-    ///
-    /// - Parameters:
-    ///   - units: The recommended bolus in U
-    /// - Returns: a supported bolus volume in U. The volume returned should be the nearest deliverable volume.
-    func roundBolusVolume(units: Double) -> Double
-
-    /// The pump manager status, if one exists.
-    var pumpManagerStatus: PumpManagerStatus? { get }
-
-    /// The pump status highlight, if one exists.
-    var pumpStatusHighlight: DeviceStatusHighlight? { get }
-
-    /// The cgm manager status, if one exists.
-    var cgmManagerStatus: CGMManagerStatus? { get }
+protocol BolusDurationEstimator: AnyObject {
+    func estimateBolusDuration(bolusUnits: Double) -> TimeInterval?
 }
 
 private extension TemporaryScheduleOverride {
@@ -2862,15 +900,6 @@ private extension TemporaryScheduleOverride {
             return false
         }
         return abs(basalRateMultiplier - 1.0) >= .ulpOfOne
-    }
-}
-
-private extension StoredDosingDecision.LastReservoirValue {
-    init?(_ reservoirValue: ReservoirValue?) {
-        guard let reservoirValue = reservoirValue else {
-            return nil
-        }
-        self.init(startDate: reservoirValue.startDate, unitVolume: reservoirValue.unitVolume)
     }
 }
 
@@ -2883,120 +912,12 @@ extension ManualBolusRecommendationWithDate {
     }
 }
 
-private extension StoredDosingDecision.Settings {
-    init?(_ settings: StoredSettings?) {
-        guard let settings = settings else {
-            return nil
-        }
-        self.init(syncIdentifier: settings.syncIdentifier)
-    }
-}
-
-// MARK: - Simulated Core Data
-
-extension LoopDataManager {
-    func generateSimulatedHistoricalCoreData(completion: @escaping (Error?) -> Void) {
-        guard FeatureFlags.simulatedCoreDataEnabled else {
-            fatalError("\(#function) should be invoked only when simulated core data is enabled")
-        }
-
-        guard let glucoseStore = glucoseStore as? GlucoseStore, let carbStore = carbStore as? CarbStore, let doseStore = doseStore as? DoseStore, let dosingDecisionStore = dosingDecisionStore as? DosingDecisionStore else {
-            fatalError("Mock stores should not be used to generate simulated core data")
-        }
-
-        glucoseStore.generateSimulatedHistoricalGlucoseObjects() { error in
-            guard error == nil else {
-                completion(error)
-                return
-            }
-            carbStore.generateSimulatedHistoricalCarbObjects() { error in
-                guard error == nil else {
-                    completion(error)
-                    return
-                }
-                dosingDecisionStore.generateSimulatedHistoricalDosingDecisionObjects() { error in
-                    guard error == nil else {
-                        completion(error)
-                        return
-                    }
-                    doseStore.generateSimulatedHistoricalPumpEvents(completion: completion)
-                }
-            }
-        }
-    }
-
-    func purgeHistoricalCoreData(completion: @escaping (Error?) -> Void) {
-        guard FeatureFlags.simulatedCoreDataEnabled else {
-            fatalError("\(#function) should be invoked only when simulated core data is enabled")
-        }
-
-        guard let glucoseStore = glucoseStore as? GlucoseStore, let carbStore = carbStore as? CarbStore, let doseStore = doseStore as? DoseStore, let dosingDecisionStore = dosingDecisionStore as? DosingDecisionStore else {
-            fatalError("Mock stores should not be used to generate simulated core data")
-        }
-
-        doseStore.purgeHistoricalPumpEvents() { error in
-            guard error == nil else {
-                completion(error)
-                return
-            }
-            dosingDecisionStore.purgeHistoricalDosingDecisionObjects() { error in
-                guard error == nil else {
-                    completion(error)
-                    return
-                }
-                carbStore.purgeHistoricalCarbObjects() { error in
-                    guard error == nil else {
-                        completion(error)
-                        return
-                    }
-                    glucoseStore.purgeHistoricalGlucoseObjects(completion: completion)
-                }
-            }
-        }
-    }
-}
-
-extension LoopDataManager {
-    public var therapySettings: TherapySettings {
-        get {
-            let settings = settings
-            return TherapySettings(glucoseTargetRangeSchedule: settings.glucoseTargetRangeSchedule,
-                            correctionRangeOverrides: CorrectionRangeOverrides(preMeal: settings.preMealTargetRange, workout: settings.legacyWorkoutTargetRange),
-                            overridePresets: settings.overridePresets,
-                            maximumBasalRatePerHour: settings.maximumBasalRatePerHour,
-                            maximumBolus: settings.maximumBolus,
-                            suspendThreshold: settings.suspendThreshold,
-                            insulinSensitivitySchedule: settings.insulinSensitivitySchedule,
-                            carbRatioSchedule: settings.carbRatioSchedule,
-                            basalRateSchedule: settings.basalRateSchedule,
-                            defaultRapidActingModel: settings.defaultRapidActingModel)
-        }
-        
-        set {
-            mutateSettings { settings in
-                settings.defaultRapidActingModel = newValue.defaultRapidActingModel
-                settings.insulinSensitivitySchedule = newValue.insulinSensitivitySchedule
-                settings.carbRatioSchedule = newValue.carbRatioSchedule
-                settings.basalRateSchedule = newValue.basalRateSchedule
-                settings.glucoseTargetRangeSchedule = newValue.glucoseTargetRangeSchedule
-                settings.preMealTargetRange = newValue.correctionRangeOverrides?.preMeal
-                settings.legacyWorkoutTargetRange = newValue.correctionRangeOverrides?.workout
-                settings.suspendThreshold = newValue.suspendThreshold
-                settings.maximumBolus = newValue.maximumBolus
-                settings.maximumBasalRatePerHour = newValue.maximumBasalRatePerHour
-                settings.overridePresets = newValue.overridePresets ?? []
-            }
-        }
-    }
-}
-
 extension LoopDataManager: ServicesManagerDelegate {
     
-    //Overrides
-    
+    // Remote Overrides
     func enactOverride(name: String, duration: TemporaryScheduleOverride.Duration?, remoteAddress: String) async throws {
         
-        guard let preset = settings.overridePresets.first(where: { $0.name == name }) else {
+        guard let preset = settingsProvider.settings.overridePresets.first(where: { $0.name == name }) else {
             throw EnactOverrideError.unknownPreset(name)
         }
         
@@ -3005,19 +926,16 @@ extension LoopDataManager: ServicesManagerDelegate {
         if let duration {
             remoteOverride.duration = duration
         }
-        
-        await enactOverride(remoteOverride)
+
+        temporaryPresetsManager.scheduleOverride = remoteOverride
     }
     
     
     func cancelCurrentOverride() async throws {
-        await enactOverride(nil)
+        temporaryPresetsManager.scheduleOverride = nil
     }
     
-    func enactOverride(_ override: TemporaryScheduleOverride?) async {
-        mutateSettings { settings in settings.scheduleOverride = override }
-    }
-    
+
     enum EnactOverrideError: LocalizedError {
         
         case unknownPreset(String)
@@ -3034,7 +952,7 @@ extension LoopDataManager: ServicesManagerDelegate {
     
     func deliverCarbs(amountInGrams: Double, absorptionTime: TimeInterval?, foodType: String?, startDate: Date?) async throws {
         
-        let absorptionTime = absorptionTime ?? carbStore.defaultAbsorptionTimes.medium
+        let absorptionTime = absorptionTime ?? LoopCoreConstants.defaultCarbAbsorptionTimes.medium
         if absorptionTime < LoopConstants.minCarbAbsorptionTime || absorptionTime > LoopConstants.maxCarbAbsorptionTime {
             throw CarbActionError.invalidAbsorptionTime(absorptionTime)
         }
@@ -3043,22 +961,22 @@ extension LoopDataManager: ServicesManagerDelegate {
             throw CarbActionError.invalidCarbs
         }
         
-        guard amountInGrams <= LoopConstants.maxCarbEntryQuantity.doubleValue(for: .gram()) else {
+        guard amountInGrams <= LoopConstants.maxCarbEntryQuantity.doubleValue(for: .gram) else {
             throw CarbActionError.exceedsMaxCarbs
         }
         
         if let startDate = startDate {
-            let maxStartDate = Date().addingTimeInterval(LoopConstants.maxCarbEntryFutureTime)
-            let minStartDate = Date().addingTimeInterval(LoopConstants.maxCarbEntryPastTime)
+            let maxStartDate = now.addingTimeInterval(LoopConstants.maxCarbEntryFutureTime)
+            let minStartDate = now.addingTimeInterval(LoopConstants.maxCarbEntryPastTime)
             guard startDate <= maxStartDate  && startDate >= minStartDate else {
                 throw CarbActionError.invalidStartDate(startDate)
             }
         }
         
-        let quantity = HKQuantity(unit: .gram(), doubleValue: amountInGrams)
-        let candidateCarbEntry = NewCarbEntry(quantity: quantity, startDate: startDate ?? Date(), foodType: foodType, absorptionTime: absorptionTime)
-        
-        let _ = try await devliverCarbEntry(candidateCarbEntry)
+        let quantity = LoopQuantity(unit: .gram, doubleValue: amountInGrams)
+        let candidateCarbEntry = NewCarbEntry(syncIdentifier: UUID().uuidString, quantity: quantity, startDate: startDate ?? now, foodType: foodType, absorptionTime: absorptionTime)
+
+        let _ = try await carbStore.addCarbEntry(candidateCarbEntry)
     }
     
     enum CarbActionError: LocalizedError {
@@ -3095,19 +1013,366 @@ extension LoopDataManager: ServicesManagerDelegate {
             return formatter
         }()
     }
-    
-    //Can't add this concurrency wrapper method to LoopKit due to the minimum iOS version
-    func devliverCarbEntry(_ carbEntry: NewCarbEntry) async throws -> StoredCarbEntry {
-        return try await withCheckedThrowingContinuation { continuation in
-            carbStore.addCarbEntry(carbEntry) { result in
-                switch result {
-                case .success(let storedCarbEntry):
-                    continuation.resume(returning: storedCarbEntry)
-                case .failure(let error):
-                    continuation.resume(throwing: error)
-                }
-            }
-        }
+}
+
+extension LoopDataManager: SimpleBolusViewModelDelegate {
+
+    func insulinOnBoard(at date: Date) async -> InsulinValue? {
+        displayState.activeInsulin
+    }
+
+    var maximumBolus: Double? {
+        settingsProvider.settings.maximumBolus
     }
     
+    var suspendThreshold: LoopQuantity? {
+        settingsProvider.settings.suspendThreshold?.quantity
+    }
+    
+    func enactBolus(units: Double, metadata: DoseMetadata, activationType: BolusActivationType) async throws {
+        let startDate = now
+        try await deliveryDelegate?.enactBolus(units: units, metadata: metadata, activationType: activationType)
+        lastManualBolus = LastManualBolus(amount: units, startDate: startDate)
+    }
+    
+}
+
+extension LoopDataManager: BolusEntryViewModelDelegate {    
+    func saveGlucose(sample: LoopKit.NewGlucoseSample) async throws -> LoopKit.StoredGlucoseSample {
+        let storedSamples = try await addGlucose([sample])
+        return storedSamples.first!
+    }
+
+    var preMealOverride: TemporaryScheduleOverride? {
+        temporaryPresetsManager.preMealOverride
+    }
+
+    var mostRecentGlucoseDataDate: Date? {
+        displayState.input?.glucoseHistory.last?.startDate
+    }
+
+    var mostRecentPumpDataDate: Date? {
+        let date = doseStore.lastAddedPumpData
+        return date == .distantPast ? nil : date
+    }
+
+    func effectiveGlucoseTargetRangeSchedule(presumingMealEntry: Bool) -> GlucoseRangeSchedule? {
+        temporaryPresetsManager.effectiveCorrectionRangeSchedule(presumingMealEntry: presumingMealEntry)
+    }
+
+    func generatePrediction(
+        carbEntryChange: CarbEntryChange?,
+        potentialDose: SimpleInsulinDose?,
+        manualGlucose: NewGlucoseSample?
+    ) async throws -> (historicGlucose: [StoredGlucoseSample], predictedGlucose: [PredictedGlucoseValue]) {
+
+        var endingPremealOverride = false
+
+        if carbEntryChange != nil,
+            let activeOverride = temporaryPresetsManager.activeOverride,
+            activeOverride.context == .preMeal
+        {
+            endingPremealOverride = true
+        }
+
+        var input = try await fetchData(
+            for: now,
+            presumePresetEndingNow: endingPremealOverride,
+            ensureCarbCoverageStart: carbEntryChange?.startDate
+        )
+
+        // Add potential bolus, carbs, manual glucose
+        input = input
+            .addingDose(dose: potentialDose)
+            .addingGlucoseSample(sample: manualGlucose?.asStoredGlucoseSample)
+            .removingCarbEntry(carbEntry: carbEntryChange?.originalEntry)
+            .addingCarbEntry(carbEntry: carbEntryChange?.asStoredCarbEntry)
+
+        let prediction = try input.predictGlucose(sensitivityMultiplier: displayState.sensitivityMultiplier)
+
+        return (historicGlucose: input.glucoseHistory, predictedGlucose: prediction.map(\.loopKit))
+    }
+}
+
+
+extension LoopDataManager: CarbEntryViewModelDelegate {
+    func isScheduleOverrideActive(at date: Date) -> Bool {
+        temporaryPresetsManager.isScheduleOverrideActive(at: date)
+    }
+    
+    var defaultAbsorptionTimes: DefaultAbsorptionTimes {
+        LoopCoreConstants.defaultCarbAbsorptionTimes
+    }
+    func getGlucoseSamples(start: Date?, end: Date?) async throws -> [StoredGlucoseSample] {
+        try await glucoseStore.getGlucoseSamples(start: start, end: end)
+    }
+}
+
+extension LoopDataManager: FavoriteFoodInsightsViewModelDelegate {
+    func selectedFavoriteFoodLastEaten(_ favoriteFood: StoredFavoriteFood) async throws -> Date? {
+        try await carbStore.getCarbEntries(start: nil, end: nil, dateAscending: false, fetchLimit: 1, with: favoriteFood.id).first?.startDate
+    }
+
+    
+    func getFavoriteFoodCarbEntries(_ favoriteFood: StoredFavoriteFood) async throws -> [LoopKit.StoredCarbEntry] {
+        try await carbStore.getCarbEntries(start: nil, end: nil, dateAscending: false, fetchLimit: nil, with: favoriteFood.id)
+    }
+    
+    func getHistoricalChartsData(start: Date, end: Date) async throws -> HistoricalChartsData {
+        // Need to get insulin data from any active doses that might affect this time range
+        var dosesStart = start.addingTimeInterval(-InsulinMath.defaultInsulinActivityDuration)
+        let doses = try await doseStore.getNormalizedDoseEntries(
+            start: dosesStart,
+            end: end
+        )
+
+        dosesStart = doses.map { $0.startDate }.min() ?? dosesStart
+
+        let basal = try await settingsProvider.getBasalHistory(startDate: dosesStart, endDate: end)
+
+        let carbEntries = try await carbStore.getCarbEntries(start: start, end: end)
+
+        let carbRatio = try await settingsProvider.getCarbRatioHistory(startDate: start, endDate: end)
+
+        let glucose = try await glucoseStore.getGlucoseSamples(start: start, end: end)
+
+        let sensitivityStart = min(start, dosesStart)
+
+        let sensitivity = try await settingsProvider.getInsulinSensitivityHistory(startDate: sensitivityStart, endDate: end)
+
+        let overrides = temporaryPresetsManager.presetHistory.getOverrideHistory(startDate: sensitivityStart, endDate: end)
+
+        guard !sensitivity.isEmpty else {
+            throw LoopError.configurationError(.insulinSensitivitySchedule)
+        }
+
+        let sensitivityWithOverrides = overrides.applySensitivity(over: sensitivity)
+
+        guard !basal.isEmpty else {
+            throw LoopError.configurationError(.basalRateSchedule)
+        }
+        let basalWithOverrides = overrides.applyBasal(over: basal)
+
+        guard !carbRatio.isEmpty else {
+            throw LoopError.configurationError(.carbRatioSchedule)
+        }
+        let carbRatioWithOverrides = overrides.applyCarbRatio(over: carbRatio)
+
+        // Overlay basal history on basal doses, splitting doses to get amount delivered relative to basal.
+        // annotated() can emit segments out of startDate order when input doses overlap (e.g. a bolus
+        // during a temp basal, or overlapping pending/committed doses), so sort for downstream
+        // binary-search filterDateRange.
+        let annotatedDoses = doses
+            .map({ $0.simpleDose(with: insulinModel(for: $0.insulinType)) })
+            .annotated(with: basalWithOverrides.algorithmSchedule())
+            .sorted { $0.startDate < $1.startDate }
+
+        // Standard mid-absorption ISF model, matching LoopAlgorithm's prediction
+        // path — keeps this review's carb absorption consistent with the
+        // algorithm (dose-time `glucoseEffects` is legacy backwards-compat).
+        let insulinEffects = annotatedDoses.glucoseEffectsMidAbsorptionISF(
+            insulinSensitivityHistoryMgdlPerUnit: sensitivityWithOverrides.algorithmMgdlSchedule(),
+            from: start.addingTimeInterval(-CarbMath.maximumAbsorptionTimeInterval).dateFlooredToTimeInterval(GlucoseMath.defaultDelta),
+            to: nil)
+
+        // ICE
+        let insulinCounteractionEffects = glucose.counteractionEffects(to: insulinEffects)
+
+        // Carb Effects
+        let carbStatus = carbEntries.map(
+            to: insulinCounteractionEffects,
+            carbRatio: carbRatioWithOverrides.algorithmSchedule(),
+            insulinSensitivityMgdlPerUnit: sensitivityWithOverrides.algorithmMgdlSchedule()
+        )
+
+        let carbEffects = carbStatus.dynamicGlucoseEffects(
+            from: start,
+            to: end.addingTimeInterval(InsulinMath.defaultInsulinActivityDuration),
+            carbRatios: carbRatioWithOverrides.algorithmSchedule(),
+            insulinSensitivitiesMgdlPerUnit: sensitivityWithOverrides.algorithmMgdlSchedule(),
+            absorptionModel: CarbAbsorptionModel.piecewiseLinear.model
+        )
+        
+        let carbAbsorptionReview = CarbAbsorptionReview(
+            carbEntries: carbEntries,
+            carbStatuses: carbStatus,
+            effectsVelocities: insulinCounteractionEffects.map(\.loopKit),
+            carbEffects: carbEffects.map(\.loopKit)
+        )
+        
+        let trimmedDoses = annotatedDoses.filterDateRange(start, end)
+        let trimmedIOBValues = annotatedDoses.insulinOnBoardTimeline().filterDateRange(start, end).map(\.loopKit)
+        
+        let historicalChartsData = HistoricalChartsData(
+            glucoseValues: glucose,
+            carbEntries: carbEntries,
+            doses: trimmedDoses,
+            iobValues: trimmedIOBValues,
+            carbAbsorptionReview: carbAbsorptionReview
+        )
+
+        return historicalChartsData
+    }
+}
+
+extension LoopDataManager: ManualDoseViewModelDelegate {
+    var pumpInsulinType: InsulinType? {
+        deliveryDelegate?.pumpInsulinType
+    }
+
+    var settings: StoredSettings {
+        settingsProvider.settings
+    }
+    
+    var scheduleOverride: TemporaryScheduleOverride? {
+        temporaryPresetsManager.scheduleOverride
+    }
+    
+    func insulinActivityDuration(for type: InsulinType?) -> TimeInterval {
+        return insulinModel(for: type).effectDuration
+    }
+
+    var algorithmDisplayState: AlgorithmDisplayState {
+        get async { return displayState }
+    }
+
+}
+
+
+extension LoopDataManager : AlgorithmDisplayStateProvider {
+    var algorithmState: AlgorithmDisplayState {
+        return displayState
+    }
+}
+
+extension LoopDataManager: DiagnosticReportGenerator {
+    func generateDiagnosticReport() async -> String {
+        let (algoInput, algoOutput) = displayState.asTuple
+
+        var loopError: Error?
+        var doseRecommendation: LoopAlgorithmDoseRecommendation?
+
+        if let algoOutput {
+            switch algoOutput.recommendationResult {
+            case .success(let recommendation):
+                doseRecommendation = recommendation
+            case .failure(let error):
+                loopError = error
+            }
+        }
+
+        let entries: [String] = [
+            "## LoopDataManager",
+            "settings: \(String(reflecting: settingsProvider.settings))",
+
+            "* presetHistory: \(temporaryPresetsManager.presetHistory.recentEvents.map(String.init(describing:)))",
+
+            "insulinCounteractionEffects: [",
+            "* GlucoseEffectVelocity(start, end, mg/dL/min)",
+            (algoOutput?.effects.insulinCounteraction ?? []).reduce(into: "", { (entries, entry) in
+                entries.append("* \(entry.startDate), \(entry.endDate), \(entry.mgdlPerSecond * 60)\n")
+            }),
+            "]",
+
+            "insulinEffect: [",
+            "* GlucoseEffect(start, mg/dL)",
+            (algoOutput?.effects.insulin ?? []).reduce(into: "", { (entries, entry) in
+                entries.append("* \(entry.startDate), \(entry.mgdl)\n")
+            }),
+            "]",
+
+            "carbEffect: [",
+            "* GlucoseEffect(start, mg/dL)",
+            (algoOutput?.effects.carbs ?? []).reduce(into: "", { (entries, entry) in
+                entries.append("* \(entry.startDate), \(entry.mgdl)\n")
+            }),
+            "]",
+
+            "predictedGlucose: [",
+            "* PredictedGlucoseValue(start, mg/dL)",
+            (algoOutput?.predictedGlucose ?? []).reduce(into: "", { (entries, entry) in
+                entries.append("* \(entry.startDate), \(entry.mgdl)\n")
+            }),
+            "]",
+
+            "integralRetrospectiveCorrectionEnabled: \(UserDefaults.standard.integralRetrospectiveCorrectionEnabled)",
+
+            "retrospectiveCorrection: [",
+            "* GlucoseEffect(start, mg/dL)",
+            (algoOutput?.effects.retrospectiveCorrection ?? []).reduce(into: "", { (entries, entry) in
+                entries.append("* \(entry.startDate), \(entry.mgdl)\n")
+            }),
+            "]",
+
+            "glucoseMomentumEffect: \(algoOutput?.effects.momentum ?? [])",
+            "recommendedAutomaticDose: \(String(describing: doseRecommendation))",
+            "lastLoopCompleted: \(String(describing: lastLoopCompleted))",
+            "carbsOnBoard: \(String(describing: algoOutput?.activeCarbs))",
+            "insulinOnBoard: \(String(describing: algoOutput?.activeInsulin))",
+            "error: \(String(describing: loopError))",
+            "overrideInUserDefaults: \(String(describing: UserDefaults.appGroup?.intentExtensionOverrideToSet))",
+            "algorithmExperiments: \(algoInput.map { $0.experiments.map(\.rawValue).sorted() } ?? [])",
+            "volatilityBaseline: \(String(describing: algoInput?.volatilityBaseline))",
+            ""
+            ]
+        return entries.joined(separator: "\n")
+
+    }
+}
+
+extension LoopDataManager: LoopControl {
+    
+    func scheduledBasalRate(at date: Date? = nil) -> Double? {
+        settings.basalRateSchedule?.value(at: date ?? now)
+    }
+    
+    func currentBasalRate(at date: Date? = nil) -> Double? {
+        guard let scheduledBasalRate = scheduledBasalRate(at: date ?? now) else {
+            return nil
+        }
+        
+        return deliveryDelegate?.basalDeliveryState?.currentBasalRate(currentScheduledBasalRate: scheduledBasalRate)
+    }
+    
+    var automatedTreatmentState: AutomatedTreatmentState? {
+        guard let input = displayState.input else {
+            return nil
+        }
+
+        let now = now
+
+        // need to compare amounts that the pump can actually deliver, instead of calculated amounts
+        guard let neutralBasal = input.basal.closestPrior(to: now)?.value,
+              let deliverableNeutralBasal = deliveryDelegate?.roundBolusVolume(units: neutralBasal),
+              let currentlyDeliveredBasalRate = currentBasalRate(at: now)
+        else {
+            return nil
+        }
+
+        if currentlyDeliveredBasalRate > deliverableNeutralBasal {
+            return .increasedInsulin
+        } else if currentlyDeliveredBasalRate < deliverableNeutralBasal {
+            if currentlyDeliveredBasalRate == 0 {
+                return .minimumDelivery
+            } else {
+                return .decreasedInsulin
+            }
+        } else {
+            let recentAutomaticBoluses = input.doses.filter({ dose in
+                dose.deliveryType == .bolus &&
+                dose.automatic &&
+                dose.startDate.addingTimeInterval(.minutes(5)) > now
+            })
+            if !recentAutomaticBoluses.isEmpty {
+                return .increasedInsulin
+            }
+            return scheduledBasalRate(at: now) != deliverableNeutralBasal ? .neutralOverride : .neutralNoOverride
+        }
+    }
+}
+
+extension LoopDataManager: AutomationHistoryProvider {
+    func automationHistory(from start: Date, to end: Date) async throws -> [AbsoluteScheduleValue<Bool>] {
+        return automationHistory.toTimeline(from: start, to: end)
+    }
 }

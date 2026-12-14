@@ -7,7 +7,6 @@
 //
 
 import ClockKit
-import HealthKit
 import LoopKit
 import Foundation
 import LoopCore
@@ -26,11 +25,13 @@ extension CLKComplicationTemplate {
             return nil
         }
         
-        return templateForFamily(family,
+        return templateForFamily(
+            family,
             glucose: glucose,
             unit: unit,
             glucoseDate: context.glucoseDate,
             trend: context.glucoseTrend,
+            glucoseCondition: context.glucoseCondition,
             eventualGlucose: context.eventualGlucose,
             at: date,
             loopLastRunDate: context.loopLastRunDate,
@@ -41,21 +42,23 @@ extension CLKComplicationTemplate {
             podWakeUpCount: context.podWakeUpCount,
             lastPodWakeUpDate: context.lastPodWakeUpDate,
             insulinEffectLevel: context.insulinEffectLevel,
-            chartGenerator: makeChart)
+            chartGenerator: makeChart
+        )
     }
 
     static func templateForFamily(
         _ family: CLKComplicationFamily,
-        glucose: HKQuantity,
-        unit: HKUnit,
+        glucose: LoopQuantity,
+        unit: LoopUnit,
         glucoseDate: Date?,
         trend: GlucoseTrend?,
-        eventualGlucose: HKQuantity?,
+        glucoseCondition: GlucoseCondition?,
+        eventualGlucose: LoopQuantity?,
         at date: Date,
         loopLastRunDate: Date?,
         isClosedLoop: Bool? = nil,
         recencyInterval: TimeInterval,
-        activeInsulin: HKQuantity? = nil,
+        activeInsulin: LoopQuantity? = nil,
         glucoseDisplayTier: GlucoseDisplayTier? = nil,
         podWakeUpCount: Int? = nil,
         lastPodWakeUpDate: Date? = nil,
@@ -82,7 +85,15 @@ extension CLKComplicationTemplate {
             glucoseString = NSLocalizedString("---", comment: "No glucose value representation (3 dashes for mg/dL; no spaces as this will get truncated in the watch complication)")
             trendString = ""
         } else {
-            guard let formattedGlucose = formatter.string(from: glucose.doubleValue(for: unit)) else {
+            var formattedGlucose: String?
+
+            if let glucoseCondition {
+                formattedGlucose = glucoseCondition.localizedDescription
+            } else {
+                formattedGlucose = formatter.string(from: glucose.doubleValue(for: unit))
+            }
+
+            guard let formattedGlucose else {
                 return nil
             }
             glucoseString = formattedGlucose
@@ -145,6 +156,7 @@ extension CLKComplicationTemplate {
                 eventualGlucoseText = eventualGlucoseString
             }
 
+            // 106↗108 8:47 PM
             let format = NSLocalizedString("UtilitarianLargeFlat", tableName: "ckcomplication", comment: "Utilitarian large flat format string (1: Glucose & Trend symbol) (2: Eventual Glucose) (3: Time)")
 
             return CLKComplicationTemplateUtilitarianLargeFlat(
@@ -178,6 +190,7 @@ extension CLKComplicationTemplate {
                                                              unit: unit,
                                                              glucoseDate: glucoseDate,
                                                              trend: trend,
+                                                             glucoseCondition: glucoseCondition,
                                                              eventualGlucose: eventualGlucose,
                                                              at: date,
                                                              loopLastRunDate: loopLastRunDate,
@@ -227,7 +240,7 @@ extension CLKComplicationTemplate {
     }
 
     private static var complicationInsulinFormatter: QuantityFormatter = {
-        let formatter = QuantityFormatter(for: .internationalUnit())
+        let formatter = QuantityFormatter(for: .internationalUnit)
         formatter.numberFormatter.minimumFractionDigits = 1
         formatter.numberFormatter.maximumFractionDigits = 1
         return formatter
@@ -241,7 +254,7 @@ extension CLKComplicationTemplate {
         trend: GlucoseTrend?,
         isClosedLoop: Bool?,
         loopStatusColor: UIColor,
-        activeInsulin: HKQuantity?,
+        activeInsulin: LoopQuantity?,
         freshnessColor: UIColor,
         podWakeUpCount: Int?,
         lastPodWakeUpDate: Date?,
@@ -296,7 +309,7 @@ extension CLKComplicationTemplate {
 
     /// Value and unit without the usual separating space, to save room on the complication. Pass `unit` to
     /// override the localized unit label (e.g. "AI" for active insulin instead of "IE").
-    private static func compactString(from quantity: HKQuantity, formatter: QuantityFormatter, unit: String? = nil) -> String? {
+    private static func compactString(from quantity: LoopQuantity, formatter: QuantityFormatter, unit: String? = nil) -> String? {
         guard let value = formatter.string(from: quantity, includeUnit: false) else {
             return nil
         }

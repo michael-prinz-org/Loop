@@ -7,7 +7,6 @@
 //
 
 import Combine
-import HealthKit
 import SwiftUI
 import LoopKit
 import LoopKitUI
@@ -21,7 +20,6 @@ struct ManualEntryDoseView: View {
 
     @State private var enteredBolusString = ""
     @State private var isInteractingWithChart = false
-
     @FocusState private var bolusFieldFocused: Bool
 
     @Environment(\.dismissAction) var dismiss
@@ -38,6 +36,7 @@ struct ManualEntryDoseView: View {
                     self.summarySection
                 }
                 .insetGroupedListStyle()
+                
             }
             .navigationBarTitle(self.title)
             .supportedInterfaceOrientations(.portrait)
@@ -91,7 +90,7 @@ struct ManualEntryDoseView: View {
         LabeledQuantity(
             label: Text("Active Carbs", comment: "Title describing quantity of still-absorbing carbohydrates"),
             quantity: viewModel.activeCarbs,
-            unit: .gram()
+            unit: .gram
         )
     }
     
@@ -100,7 +99,7 @@ struct ManualEntryDoseView: View {
         LabeledQuantity(
             label: Text("Active Insulin", comment: "Title describing quantity of still-absorbing insulin"),
             quantity: viewModel.activeInsulin,
-            unit: .internationalUnit(),
+            unit: .internationalUnit,
             maxFractionDigits: 2
         )
     }
@@ -133,19 +132,7 @@ struct ManualEntryDoseView: View {
             insulinTypePicker
 
             bolusEntryRow
-
-            if InsulinConcentrationHistory.current != .u100 {
-                penUnitsNote
-            }
         }
-    }
-
-    private var penUnitsNote: some View {
-        let concentration = InsulinConcentrationHistory.current
-        let pumpUnits = enteredBolusAmount / concentration.unitsPerPumpUnit
-        return Text(String(format: NSLocalizedString("Enter the dose in international units (IU), as on a U100 pen. Loop records it as %1$@ pump units of %2$@ insulin.", comment: "Note on the dose logging screen while concentrated insulin is in the pump (1: pump units, 2: insulin label, e.g. U200)"), Self.doseAmountFormatter.string(from: pumpUnits) ?? "", concentration.label))
-            .font(.footnote)
-            .foregroundColor(.secondary)
     }
     
     private var titleText: Text {
@@ -157,7 +144,7 @@ struct ManualEntryDoseView: View {
     }
 
     private static let doseAmountFormatter: NumberFormatter = {
-        let quantityFormatter = QuantityFormatter(for: .internationalUnit())
+        let quantityFormatter = QuantityFormatter(for: .internationalUnit)
         return quantityFormatter.numberFormatter
     }()
     
@@ -170,17 +157,12 @@ struct ManualEntryDoseView: View {
     }
     private var datePicker: some View {
         // Allow 6 hours before & after due to longest DIA
-        ZStack(alignment: .topLeading) {
-            DatePicker(
-                String(""),
-                selection: $viewModel.selectedDoseDate,
-                in: Date().addingTimeInterval(-.hours(6))...Date().addingTimeInterval(.hours(6)),
-                displayedComponents: [.date, .hourAndMinute]
-            )
-            .pickerStyle(WheelPickerStyle())
-            
-            Text(NSLocalizedString("Date", comment: "Date picker label"))
-        }
+        DatePicker(
+            NSLocalizedString("Date", comment: "Date picker label"),
+            selection: $viewModel.selectedDoseDate,
+            in: Date().addingTimeInterval(-.hours(6))...Date().addingTimeInterval(.hours(6)),
+            displayedComponents: [.date, .hourAndMinute]
+        )
     }
     
 
@@ -190,32 +172,33 @@ struct ManualEntryDoseView: View {
             Spacer()
             HStack(alignment: .firstTextBaseline) {
                 TextField(Self.doseAmountFormatter.string(from: 0.0)!, text: typedBolusEntry)
-                .keyboardType(.decimalPad)
-                .textInputAutocapitalization(.never)
-                .disableAutocorrection(true)
-                .font(.title)
-                .multilineTextAlignment(.trailing)
-                .foregroundColor(.loopAccent)
-                .focused($bolusFieldFocused)
-                .onChange(of: enteredBolusString) { newValue in
-                    if newValue.count > 5 {
-                        enteredBolusString = String(newValue.prefix(5))
+                    .keyboardType(.decimalPad)
+                    .textInputAutocapitalization(.never)
+                    .disableAutocorrection(true)
+                    .font(.title)
+                    .multilineTextAlignment(.trailing)
+                    .foregroundColor(.loopAccent)
+                    .focused($bolusFieldFocused)
+                    .onChange(of: enteredBolusString) { oldValue, newValue in
+                        if newValue.count > 5 {
+                            enteredBolusString = String(newValue.prefix(5))
+                        }
                     }
-                }
-                .toolbar {
-                    ToolbarItemGroup(placement: .keyboard) {
-                        Spacer()
-                        Button("Done") { bolusFieldFocused = false }
+                    .toolbar {
+                        ToolbarItemGroup(placement: .keyboard) {
+                            Spacer()
+                            Button("Done") { bolusFieldFocused = false }
+                        }
                     }
-                }
                 bolusUnitsLabel
             }
         }
         .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("textField_Bolus")
     }
 
     private var bolusUnitsLabel: some View {
-        Text(QuantityFormatter(for: .internationalUnit()).localizedUnitStringWithPlurality())
+        Text(QuantityFormatter(for: .internationalUnit).localizedUnitStringWithPlurality())
             .foregroundColor(Color(.secondaryLabel))
     }
 
@@ -223,7 +206,7 @@ struct ManualEntryDoseView: View {
         Binding(
             get: { self.enteredBolusString },
             set: { newValue in
-                self.viewModel.enteredBolus = HKQuantity(unit: .internationalUnit(), doubleValue: Self.doseAmountFormatter.number(from: newValue)?.doubleValue ?? 0)
+                self.viewModel.enteredBolus = LoopQuantity(unit: .internationalUnit, doubleValue: Self.doseAmountFormatter.number(from: newValue)?.doubleValue ?? 0)
                 self.enteredBolusString = newValue
             }
         )
@@ -248,7 +231,13 @@ struct ManualEntryDoseView: View {
     private var actionButton: some View {
         Button<Text>(
             action: {
-                self.viewModel.saveManualDose(onSuccess: self.dismiss)
+                Task {
+                    do {
+                        try await self.viewModel.saveManualDose()
+                        self.dismiss()
+                    } catch {
+                    }
+                }
             },
             label: {
                 return Text("Log Dose", comment: "Button text to log a dose")

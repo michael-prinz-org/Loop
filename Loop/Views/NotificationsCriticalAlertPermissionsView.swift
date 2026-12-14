@@ -53,22 +53,26 @@ public struct NotificationsCriticalAlertPermissionsView: View {
             {
                 manageNotifications
                 notificationsEnabledStatus
-                if #available(iOS 15.0, *) {
-                    if !checker.notificationCenterSettings.notificationsDisabled {
-                        notificationDelivery
-                    }
+                if !checker.notificationCenterSettings.notificationsDisabled {
+                    notificationDelivery
                 }
-                criticalAlertsStatus
-                if #available(iOS 15.0, *) {
-                    if !checker.notificationCenterSettings.notificationsDisabled {
-                        timeSensitiveStatus
+                if FeatureFlags.criticalAlertsEnabled {
+                    criticalAlertsStatus
+                } else {
+                    if CriticalAlertAlarmScheduler.alarmsAuthorized != nil {
+                        alarmsStatus
                     }
+                    criticalAlertsNotAvailable
+                    requestCriticalAlertsLink
+                }
+                if !checker.notificationCenterSettings.notificationsDisabled {
+                    timeSensitiveStatus
                 }
             }
             notificationAndCriticalAlertPermissionSupportSection
         }
         .insetGroupedListStyle()
-        .navigationBarTitle(Text(NSLocalizedString("Alert Permissions", comment: "Notification & Critical Alert Permissions screen title")))
+        .navigationBarTitle(Text(NSLocalizedString("iOS Permissions", comment: "Notification & Critical Alert Permissions screen title")))
     }
 }
 
@@ -89,7 +93,7 @@ extension NotificationsCriticalAlertPermissionsView {
     private var manageNotifications: some View {
         Button( action: { AlertPermissionsChecker.gotoSettings() } ) {
             HStack {
-                Text(NSLocalizedString("Manage Permissions in Settings", comment: "Manage Permissions in Settings button text"))
+                Text(NSLocalizedString("Manage iOS Permissions", comment: "Manage Permissions in Settings button text"))
                 Spacer()
                 Image(systemName: "chevron.right").foregroundColor(.gray).font(.footnote)
             }
@@ -97,19 +101,60 @@ extension NotificationsCriticalAlertPermissionsView {
         .accentColor(.primary)
     }
     
+    private var notificationsStatusIdentifier: String {
+        !checker.notificationCenterSettings.notificationsDisabled ? "settingsViewAlertManagementAlertPermissionsNotificationsEnabled" : "settingsViewAlertManagementAlertPermissionsNotificationsDisabled"
+    }
+    
     private var notificationsEnabledStatus: some View {
         HStack {
             Text("Notifications", comment: "Notifications Status text")
             Spacer()
             onOff(!checker.notificationCenterSettings.notificationsDisabled)
+                .accessibilityIdentifier(notificationsStatusIdentifier)
         }
     }
+    
+    private var criticalAlertsStatusIdentifier: String {
+        !checker.notificationCenterSettings.criticalAlertsDisabled ? "settingsViewAlertManagementAlertPermissionsCriticalAlertsEnabled" : "settingsViewAlertManagementAlertPermissionsCriticalAlertsDisabled"
+    }
         
+    private var alarmsStatus: some View {
+        HStack {
+            Text("Alarms", comment: "Alarms permission status text")
+            Spacer()
+            onOff(!checker.notificationCenterSettings.alarmsDisabled)
+                .accessibilityIdentifier(!checker.notificationCenterSettings.alarmsDisabled ? "settingsViewAlertManagementAlertPermissionsAlarmsEnabled" : "settingsViewAlertManagementAlertPermissionsAlarmsDisabled")
+        }
+    }
+
+    /// Placeholder until the walkthrough lives on loopdocs; swap the URL, nothing else.
+    private static let requestCriticalAlertsURL = URL(string: "https://loopkit.github.io/loopdocs/")!
+
+    private var criticalAlertsNotAvailable: some View {
+        HStack {
+            Text("Critical Alerts", comment: "Critical Alerts Status text")
+            Spacer()
+            Text("Not Available", comment: "Critical Alerts status when the app was built without the entitlement")
+                .foregroundColor(.secondary)
+        }
+    }
+
+    private var requestCriticalAlertsLink: some View {
+        Button(action: { UIApplication.shared.open(Self.requestCriticalAlertsURL) }) {
+            HStack {
+                Text(NSLocalizedString("How to request Critical Alerts", comment: "Button text linking to instructions for requesting the Critical Alerts entitlement from Apple"))
+                Spacer()
+                Image(systemName: "arrow.up.right.square").foregroundColor(.gray).font(.footnote)
+            }
+        }
+    }
+
     private var criticalAlertsStatus: some View {
         HStack {
             Text("Critical Alerts", comment: "Critical Alerts Status text")
             Spacer()
             onOff(!checker.notificationCenterSettings.criticalAlertsDisabled)
+                .accessibilityIdentifier(criticalAlertsStatusIdentifier)
         }
     }
 
@@ -118,7 +163,7 @@ extension NotificationsCriticalAlertPermissionsView {
         HStack {
             Text("Time Sensitive Notifications", comment: "Time Sensitive Status text")
             Spacer()
-            onOff(!checker.notificationCenterSettings.timeSensitiveNotificationsDisabled)
+            onOff(!checker.notificationCenterSettings.timeSensitiveDisabled)
         }
     }
     
@@ -137,9 +182,18 @@ extension NotificationsCriticalAlertPermissionsView {
     }
 
     private var notificationAndCriticalAlertPermissionSupportSection: some View {
-        Section(header: SectionHeader(label: NSLocalizedString("Support", comment: "Section title for Support"))) {
-            NavigationLink(destination: Text("Get help with Alert Permissions")) {
-                Text(NSLocalizedString("Get help with Alert Permissions", comment: "Get help with Alert Permissions support button text"))
+        Section(header: SectionHeader(label: NSLocalizedString("Support", comment: "Section title for Support")).padding(.leading, -16).padding(.bottom, 4)) {
+            // MARK: TO be reverted to NavigationLink once we have a page to link to
+            HStack {
+                Text(NSLocalizedString("Get help with iOS Permissions", comment: "Get help with iOS Permissions support button text"))
+                
+                Spacer()
+                
+                Image(systemName: "chevron.forward")
+                    .resizable()
+                    .aspectRatio(contentMode: .fit)
+                    .frame(height: 12)
+                    .foregroundStyle(.secondary)
             }
         }
     }

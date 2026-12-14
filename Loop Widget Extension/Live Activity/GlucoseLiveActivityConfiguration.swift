@@ -196,15 +196,15 @@ struct GlucoseLiveActivityConfiguration: Widget {
     ) -> some View {
         let glucoseFormatter = NumberFormatter.glucoseFormatter(
             for: context.state.isMmol
-                ? HKUnit.millimolesPerLiter
-                : HKUnit.milligramsPerDeciliter
+                ? LoopUnit.millimolesPerLiter
+                : LoopUnit.milligramsPerDeciliter
         )
         let unit = context.state.isMmol
-            ? HKUnit.millimolesPerLiter.localizedShortUnitString
-            : HKUnit.milligramsPerDeciliter.localizedShortUnitString
+            ? LoopUnit.millimolesPerLiter.localizedShortUnitString
+            : LoopUnit.milligramsPerDeciliter.localizedShortUnitString
         
         let glucoseColor = getGlucoseColor(context: context)
-        let currentBG = (glucoseFormatter.string(from: context.state.currentGlucose) ?? "??") + getArrowImage(context.state.trendType)
+        let currentBG = context.state.formattedCurrentGlucose + getArrowImage(context.state.trendType)
         let eventualBG = formatEventualBG(value: context.state.eventualGlucose, formatter: glucoseFormatter)
         
         HStack(spacing: 10) {
@@ -252,11 +252,6 @@ struct GlucoseLiveActivityConfiguration: Widget {
     private func dynamicIslandView(
         context: ActivityViewContext<GlucoseActivityAttributes>
     ) -> DynamicIsland {
-        let glucoseFormatter = NumberFormatter.glucoseFormatter(
-            for: context.state.isMmol
-                ? HKUnit.millimolesPerLiter : HKUnit.milligramsPerDeciliter
-        )
-
         return DynamicIsland {
             DynamicIslandExpandedRegion(.leading) {
                 HStack(alignment: .center) {
@@ -264,7 +259,7 @@ struct GlucoseLiveActivityConfiguration: Widget {
                         .frame(width: 40, height: 40, alignment: .trailing)
                     Spacer()
                     Text(
-                        "\(glucoseFormatter.string(from: context.state.currentGlucose) ?? "??")\(getArrowImage(context.state.trendType))"
+                        "\(context.state.formattedCurrentGlucose)\(getArrowImage(context.state.trendType))"
                     )
                     .foregroundStyle(getGlucoseColor(context: context))
                     .font(.headline)
@@ -278,8 +273,8 @@ struct GlucoseLiveActivityConfiguration: Widget {
                         .font(.headline)
                     Text(
                         context.state.isMmol
-                            ? HKUnit.millimolesPerLiter.localizedShortUnitString
-                            : HKUnit.milligramsPerDeciliter
+                            ? LoopUnit.millimolesPerLiter.localizedShortUnitString
+                            : LoopUnit.milligramsPerDeciliter
                                 .localizedShortUnitString
                     )
                     .foregroundStyle(Color(white: 0.7))
@@ -314,7 +309,7 @@ struct GlucoseLiveActivityConfiguration: Widget {
             }
         } compactLeading: {
             Text(
-                "\(glucoseFormatter.string(from: context.state.currentGlucose) ?? "??")\(getArrowImage(context.state.trendType))"
+                "\(context.state.formattedCurrentGlucose)\(getArrowImage(context.state.trendType))"
             )
             .foregroundStyle(
                 getGlucoseColor(context: context)
@@ -326,8 +321,7 @@ struct GlucoseLiveActivityConfiguration: Widget {
                 .minimumScaleFactor(0.1)
         } minimal: {
             Text(
-                glucoseFormatter.string(from: context.state.currentGlucose)
-                    ?? "??"
+                context.state.formattedCurrentGlucose
             )
             .foregroundStyle(
                 getGlucoseColor(context: context)
@@ -343,7 +337,7 @@ struct GlucoseLiveActivityConfiguration: Widget {
     ) -> some View {
         Circle()
             .trim(from: context.state.isCloseLoop ? 0 : 0.2, to: 1)
-            .stroke(getLoopColor(context.state.lastCompleted), lineWidth: size/4.5)
+            .stroke(getLoopColor(context.state.isCloseLoop ? context.state.lastCompleted : context.state.date), lineWidth: size/4.5)
             .rotationEffect(Angle(degrees: -126))
             .frame(width: size, height: size)
     }
@@ -441,9 +435,22 @@ struct GlucoseLiveActivityConfiguration: Widget {
 
     /// The current glucose in its tier colour, as on the phone and the watch.
     private func getGlucoseColor(context: ActivityViewContext<GlucoseActivityAttributes>) -> Color {
-        let unit: HKUnit = context.state.isMmol ? .millimolesPerLiter : .milligramsPerDeciliter
-        let quantity = HKQuantity(unit: unit, doubleValue: context.state.currentGlucose)
+        guard let value = context.state.currentGlucose else {
+            return .primary
+        }
+        let unit: LoopUnit = context.state.isMmol ? .millimolesPerLiter : .milligramsPerDeciliter
+        let quantity = LoopQuantity(unit: unit, doubleValue: value)
         return Color(uiColor: context.state.glucoseDisplayRange.tier(for: quantity).color)
     }
 
+}
+
+// Presentation belongs to the widget; ContentState remains a data-only ActivityKit payload.
+@available(iOS 16.2, *)
+private extension GlucoseActivityAttributes.ContentState {
+    var formattedCurrentGlucose: String {
+        guard let currentGlucose else { return "??" }
+        let unit: LoopUnit = isMmol ? .millimolesPerLiter : .milligramsPerDeciliter
+        return NumberFormatter.glucoseFormatter(for: unit).string(from: currentGlucose) ?? "??"
+    }
 }

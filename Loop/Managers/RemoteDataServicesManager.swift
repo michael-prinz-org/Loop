@@ -8,7 +8,10 @@
 
 import os.log
 import Foundation
+import HealthKit
 import LoopKit
+import LoopCore
+import UIKit
 
 enum RemoteDataType: String, CaseIterable {
     case alert = "Alert"
@@ -20,6 +23,8 @@ enum RemoteDataType: String, CaseIterable {
     case cgmEvent = "CgmEvent"
     case settings = "Settings"
     case overrides = "Overrides"
+    case exercise = "Exercise"
+    case healthSamples = "HealthSamples"
 
     var debugDescription: String {
         return self.rawValue
@@ -37,6 +42,11 @@ struct UploadTaskKey: Hashable {
     }
 }
 
+protocol AutomationHistoryProvider {
+    func automationHistory(from start: Date, to end: Date) async throws -> [AbsoluteScheduleValue<Bool>]
+}
+
+@MainActor
 final class RemoteDataServicesManager {
 
     public typealias RawState = [String: Any]
@@ -51,6 +61,7 @@ final class RemoteDataServicesManager {
     private var unlockedRemoteDataServices = [RemoteDataService]()
 
     func addService(_ remoteDataService: RemoteDataService) {
+        remoteDataService.remoteDataServiceDelegate = self
         lock.withLock {
             unlockedRemoteDataServices.append(remoteDataService)
         }
@@ -58,6 +69,7 @@ final class RemoteDataServicesManager {
     }
 
     func restoreService(_ remoteDataService: RemoteDataService) {
+        remoteDataService.remoteDataServiceDelegate = self
         lock.withLock {
             unlockedRemoteDataServices.append(remoteDataService)
         }
@@ -72,6 +84,10 @@ final class RemoteDataServicesManager {
 
     private var remoteDataServices: [RemoteDataService] {
         return lock.withLock { unlockedRemoteDataServices }
+    }
+
+    var exerciseDataDescriptions: [String] {
+        remoteDataServices.compactMap(\.exerciseDataDescription)
     }
 
 
@@ -103,9 +119,13 @@ final class RemoteDataServicesManager {
         Array(lockedFailedUploads.value)
     }
 
-    func uploadFailed(_ key: UploadTaskKey) {
+    func uploadFailed(_ key: UploadTaskKey, error: Error) {
         lockedFailedUploads.mutate { failedUploads in
             failedUploads.insert(key)
+        }
+        lockedUploadStatuses.mutate { statuses in
+            statuses[key, default: UploadStatus()].lastFailed = Date()
+            statuses[key, default: UploadStatus()].lastError = String(describing: error)
         }
         log.debug("RemoteDataType %{public}@ upload failed", key.remoteDataType.rawValue)
     }
@@ -114,6 +134,43 @@ final class RemoteDataServicesManager {
         lockedFailedUploads.mutate { failedUploads in
             failedUploads.remove(key)
         }
+        lockedUploadStatuses.mutate { statuses in
+            statuses[key, default: UploadStatus()].lastSucceeded = Date()
+        }
+    }
+
+    private struct UploadStatus {
+        var inFlightSince: Date?
+        var lastFinished: Date?
+        var lastSucceeded: Date?
+        var lastFailed: Date?
+        var lastError: String?
+    }
+
+    nonisolated(unsafe) private let lockedUploadStatuses = Locked<[UploadTaskKey: UploadStatus]>([:])
+
+    nonisolated private func uploadStarted(_ key: UploadTaskKey) {
+        lockedUploadStatuses.mutate { statuses in
+            statuses[key, default: UploadStatus()].inFlightSince = Date()
+        }
+    }
+
+    nonisolated private func uploadFinished(_ key: UploadTaskKey) {
+        lockedUploadStatuses.mutate { statuses in
+            statuses[key, default: UploadStatus()].inFlightSince = nil
+            statuses[key, default: UploadStatus()].lastFinished = Date()
+        }
+    }
+
+    func generateDiagnosticReport() -> String {
+        let statuses = lockedUploadStatuses.value
+        let lines = statuses.keys
+            .sorted { ($0.serviceIdentifier, $0.remoteDataType.rawValue) < ($1.serviceIdentifier, $1.remoteDataType.rawValue) }
+            .map { key -> String in
+                let status = statuses[key]!
+                return "* \(key.serviceIdentifier) \(key.remoteDataType.rawValue): inFlightSince: \(status.inFlightSince?.description ?? "-"), lastFinished: \(status.lastFinished?.description ?? "-"), lastSucceeded: \(status.lastSucceeded?.description ?? "-"), lastFailed: \(status.lastFailed?.description ?? "-"), lastError: \(status.lastError ?? "-")"
+            }
+        return (["## RemoteDataServicesManager", "* failedUploads: \(failedUploads.map { "\($0.serviceIdentifier) \($0.remoteDataType.rawValue)" }.sorted())"] + lines).joined(separator: "\n")
     }
 
     let uploadGroup = DispatchGroup()
@@ -126,7 +183,7 @@ final class RemoteDataServicesManager {
 
     private let doseStore: DoseStore
 
-    private let dosingDecisionStore: DosingDecisionStore
+    private let dosingDecisionStore: DosingDecisionStoreProtocol
 
     private let glucoseStore: GlucoseStore
 
@@ -134,21 +191,32 @@ final class RemoteDataServicesManager {
 
     private let insulinDeliveryStore: InsulinDeliveryStore
 
-    private let settingsStore: SettingsStore
+    private let settingsProvider: SettingsProvider
 
     private let overrideHistory: TemporaryScheduleOverrideHistory
+
+    private let deviceLog: PersistentDeviceLog
+
+    private let automationHistoryProvider: AutomationHistoryProvider
+
+    private let exerciseStore: ExerciseStore
+
 
     init(
         alertStore: AlertStore,
         carbStore: CarbStore,
         doseStore: DoseStore,
-        dosingDecisionStore: DosingDecisionStore,
+        dosingDecisionStore: DosingDecisionStoreProtocol,
         glucoseStore: GlucoseStore,
         cgmEventStore: CgmEventStore,
-        settingsStore: SettingsStore,
+        settingsProvider: SettingsProvider,
         overrideHistory: TemporaryScheduleOverrideHistory,
-        insulinDeliveryStore: InsulinDeliveryStore
+        insulinDeliveryStore: InsulinDeliveryStore,
+        deviceLog: PersistentDeviceLog,
+        automationHistoryProvider: AutomationHistoryProvider,
+        exerciseStore: ExerciseStore
     ) {
+        self.exerciseStore = exerciseStore
         self.alertStore = alertStore
         self.carbStore = carbStore
         self.doseStore = doseStore
@@ -156,9 +224,11 @@ final class RemoteDataServicesManager {
         self.glucoseStore = glucoseStore
         self.cgmEventStore = cgmEventStore
         self.insulinDeliveryStore = insulinDeliveryStore
-        self.settingsStore = settingsStore
+        self.settingsProvider = settingsProvider
         self.overrideHistory = overrideHistory
         self.lockedFailedUploads = Locked([])
+        self.deviceLog = deviceLog
+        self.automationHistoryProvider = automationHistoryProvider
     }
 
     private func uploadExistingData(to remoteDataService: RemoteDataService) {
@@ -168,7 +238,11 @@ final class RemoteDataServicesManager {
         uploadDosingDecisionData(to: remoteDataService)
         uploadGlucoseData(to: remoteDataService)
         uploadPumpEventData(to: remoteDataService)
+        uploadCgmEventData(to: remoteDataService)
         uploadSettingsData(to: remoteDataService)
+        uploadTemporaryOverrideData(to: remoteDataService)
+        uploadExerciseData(to: remoteDataService)
+        uploadHealthSamples(to: remoteDataService)
     }
 
     private func clearQueryAnchors(for remoteDataService: RemoteDataService) {
@@ -179,7 +253,21 @@ final class RemoteDataServicesManager {
         }
     }
 
+    func triggerAllUploads() {
+        Task {
+            for type in RemoteDataType.allCases {
+                await performUpload(for: type)
+            }
+        }
+    }
+
     func triggerUpload(for triggeringType: RemoteDataType) {
+        Task {
+            await performUpload(for: triggeringType)
+        }
+    }
+
+    func performUpload(for triggeringType: RemoteDataType) {
         let uploadTypes = [triggeringType] + failedUploads.map { $0.remoteDataType }
 
         log.debug("RemoteDataType %{public}@ triggering uploads for: %{public}@", triggeringType.rawValue, String(describing: uploadTypes.map { $0.debugDescription}))
@@ -204,20 +292,24 @@ final class RemoteDataServicesManager {
                 remoteDataServices.forEach { self.uploadSettingsData(to: $0) }
             case .overrides:
                 remoteDataServices.forEach { self.uploadTemporaryOverrideData(to: $0) }
+            case .exercise:
+                remoteDataServices.forEach { self.uploadExerciseData(to: $0) }
+            case .healthSamples:
+                remoteDataServices.forEach { self.uploadHealthSamples(to: $0) }
             }
         }
     }
     
-    func triggerUpload(for triggeringType: RemoteDataType, completion: @escaping () -> Void) {
-        triggerUpload(for: triggeringType)
+    func performUpload(for triggeringType: RemoteDataType, completion: @escaping () -> Void) {
+        performUpload(for: triggeringType)
         self.uploadGroup.notify(queue: DispatchQueue.main) {
             completion()
         }
     }
     
-    func triggerUpload(for triggeringType: RemoteDataType) async {
+    func performUpload(for triggeringType: RemoteDataType) async {
         return await withCheckedContinuation { continuation in
-            triggerUpload(for: triggeringType) {
+            performUpload(for: triggeringType) {
                 continuation.resume(returning: ())
             }
         }
@@ -232,6 +324,7 @@ extension RemoteDataServicesManager {
 
         dispatchQueue(key).async {
             let semaphore = DispatchSemaphore(value: 0)
+            self.uploadStarted(key)
             let queryAnchor = UserDefaults.appGroup?.getQueryAnchor(for: remoteDataService, withRemoteDataType: .alert) ?? AlertStore.QueryAnchor()
 
             self.alertStore.executeAlertQuery(fromQueryAnchor: queryAnchor, limit: remoteDataService.alertDataLimit ?? Int.max) { result in
@@ -239,21 +332,22 @@ extension RemoteDataServicesManager {
                 case .failure(let error):
                     self.log.error("Error querying alert data: %{public}@", String(describing: error))
                     semaphore.signal()
-                case .success(let queryAnchor, let data):
-                    remoteDataService.uploadAlertData(data) { result in
-                        switch result {
-                        case .failure(let error):
-                            self.log.error("Error synchronizing alert data: %{public}@", String(describing: error))
-                            self.uploadFailed(key)
-                        case .success:
+                case .success((let queryAnchor, let data)):
+                    Task {
+                        do {
+                            try await remoteDataService.uploadAlertData(data)
                             UserDefaults.appGroup?.setQueryAnchor(for: remoteDataService, withRemoteDataType: .alert, queryAnchor)
                             self.uploadSucceeded(key)
+                        } catch {
+                            self.log.error("Error synchronizing alert data: %{public}@", String(describing: error))
+                            self.uploadFailed(key, error: error)
                         }
                         semaphore.signal()
                     }
                 }
             }
             semaphore.wait()
+            self.uploadFinished(key)
             self.uploadGroup.leave()
         }
     }
@@ -267,6 +361,7 @@ extension RemoteDataServicesManager {
 
         dispatchQueue(key).async {
             let semaphore = DispatchSemaphore(value: 0)
+            self.uploadStarted(key)
             let previousQueryAnchor = UserDefaults.appGroup?.getQueryAnchor(for: remoteDataService, withRemoteDataType: .carb) ?? CarbStore.QueryAnchor()
             var continueUpload = false
 
@@ -276,15 +371,15 @@ extension RemoteDataServicesManager {
                     self.log.error("Error querying carb data: %{public}@", String(describing: error))
                     semaphore.signal()
                 case .success(let queryAnchor, let created, let updated, let deleted):
-                    remoteDataService.uploadCarbData(created: created, updated: updated, deleted: deleted) { result in
-                        switch result {
-                        case .failure(let error):
-                            self.log.error("Error synchronizing carb data: %{public}@", String(describing: error))
-                            self.uploadFailed(key)
-                        case .success:
+                    Task {
+                        do {
+                            try await remoteDataService.uploadCarbData(created: created, updated: updated, deleted: deleted)
                             UserDefaults.appGroup?.setQueryAnchor(for: remoteDataService, withRemoteDataType: .carb, queryAnchor)
                             continueUpload = queryAnchor != previousQueryAnchor
                             self.uploadSucceeded(key)
+                        } catch {
+                            self.log.error("Error synchronizing carb data: %{public}@", String(describing: error))
+                            self.uploadFailed(key, error: error)
                         }
                         semaphore.signal()
                     }
@@ -292,6 +387,7 @@ extension RemoteDataServicesManager {
             }
 
             semaphore.wait()
+            self.uploadFinished(key)
             self.uploadGroup.leave()
 
             if continueUpload {
@@ -309,6 +405,7 @@ extension RemoteDataServicesManager {
 
         dispatchQueue(key).async {
             let semaphore = DispatchSemaphore(value: 0)
+            self.uploadStarted(key)
             let previousQueryAnchor = UserDefaults.appGroup?.getQueryAnchor(for: remoteDataService, withRemoteDataType: .dose) ?? InsulinDeliveryStore.QueryAnchor()
             var continueUpload = false
 
@@ -318,15 +415,15 @@ extension RemoteDataServicesManager {
                     self.log.error("Error querying dose data: %{public}@", String(describing: error))
                     semaphore.signal()
                 case .success(let queryAnchor, let created, let deleted):
-                    remoteDataService.uploadDoseData(created: created, deleted: deleted) { result in
-                        switch result {
-                        case .failure(let error):
-                            self.log.error("Error synchronizing dose data: %{public}@", String(describing: error))
-                            self.uploadFailed(key)
-                        case .success:
+                    Task {
+                        do {
+                            try await remoteDataService.uploadDoseData(created: created, deleted: deleted)
                             UserDefaults.appGroup?.setQueryAnchor(for: remoteDataService, withRemoteDataType: .dose, queryAnchor)
                             continueUpload = queryAnchor != previousQueryAnchor
-                            self.uploadSucceeded(key)
+                            await self.uploadSucceeded(key)
+                        } catch {
+                            self.log.error("Error synchronizing dose data: %{public}@", String(describing: error))
+                            await self.uploadFailed(key, error: error)
                         }
                         semaphore.signal()
                     }
@@ -334,6 +431,7 @@ extension RemoteDataServicesManager {
             }
 
             semaphore.wait()
+            self.uploadFinished(key)
             self.uploadGroup.leave()
 
             if continueUpload {
@@ -351,6 +449,7 @@ extension RemoteDataServicesManager {
 
         dispatchQueue(key).async {
             let semaphore = DispatchSemaphore(value: 0)
+            self.uploadStarted(key)
             let previousQueryAnchor = UserDefaults.appGroup?.getQueryAnchor(for: remoteDataService, withRemoteDataType: .dosingDecision) ?? DosingDecisionStore.QueryAnchor()
             var continueUpload = false
 
@@ -360,15 +459,16 @@ extension RemoteDataServicesManager {
                     self.log.error("Error querying dosing decision data: %{public}@", String(describing: error))
                     semaphore.signal()
                 case .success(let queryAnchor, let data):
-                    remoteDataService.uploadDosingDecisionData(data) { result in
-                        switch result {
-                        case .failure(let error):
-                            self.log.error("Error synchronizing dosing decision data: %{public}@", String(describing: error))
-                            self.uploadFailed(key)
-                        case .success:
+                    Task {
+                        do {
+                            try await remoteDataService.uploadDosingDecisionData(data)
                             UserDefaults.appGroup?.setQueryAnchor(for: remoteDataService, withRemoteDataType: .dosingDecision, queryAnchor)
                             continueUpload = queryAnchor != previousQueryAnchor
                             self.uploadSucceeded(key)
+
+                        } catch {
+                            self.log.error("Error synchronizing dosing decision data: %{public}@", String(describing: error))
+                            self.uploadFailed(key, error: error)
                         }
                         semaphore.signal()
                     }
@@ -376,6 +476,7 @@ extension RemoteDataServicesManager {
             }
 
             semaphore.wait()
+            self.uploadFinished(key)
             self.uploadGroup.leave()
 
             if continueUpload {
@@ -387,42 +488,39 @@ extension RemoteDataServicesManager {
 
 extension RemoteDataServicesManager {
     private func uploadGlucoseData(to remoteDataService: RemoteDataService) {
-        
-        if delegate?.shouldSyncToRemoteService == false {
-            return
-        }
-        
+        guard delegate?.shouldSyncGlucoseToRemoteService != false else { return }
+
         uploadGroup.enter()
 
         let key = UploadTaskKey(serviceIdentifier: remoteDataService.pluginIdentifier, remoteDataType: .glucose)
 
         dispatchQueue(key).async {
             let semaphore = DispatchSemaphore(value: 0)
+            self.uploadStarted(key)
             let previousQueryAnchor = UserDefaults.appGroup?.getQueryAnchor(for: remoteDataService, withRemoteDataType: .glucose) ?? GlucoseStore.QueryAnchor()
             var continueUpload = false
 
-            self.glucoseStore.executeGlucoseQuery(fromQueryAnchor: previousQueryAnchor, limit: remoteDataService.glucoseDataLimit ?? Int.max) { result in
-                switch result {
-                case .failure(let error):
+            Task {
+                do {
+                    let (queryAnchor, data) = try await self.glucoseStore.executeGlucoseQuery(fromQueryAnchor: previousQueryAnchor, limit: remoteDataService.glucoseDataLimit ?? Int.max)
+                    do {
+                        try await remoteDataService.uploadGlucoseData(data)
+                        UserDefaults.appGroup?.setQueryAnchor(for: remoteDataService, withRemoteDataType: .glucose, queryAnchor)
+                        continueUpload = queryAnchor != previousQueryAnchor
+                        await self.uploadSucceeded(key)
+                    } catch {
+                        self.log.error("Error synchronizing glucose data: %{public}@", String(describing: error))
+                        await self.uploadFailed(key, error: error)
+                    }
+                    semaphore.signal()
+                } catch {
                     self.log.error("Error querying glucose data: %{public}@", String(describing: error))
                     semaphore.signal()
-                case .success(let queryAnchor, let data):
-                    remoteDataService.uploadGlucoseData(data) { result in
-                        switch result {
-                        case .failure(let error):
-                            self.log.error("Error synchronizing glucose data: %{public}@", String(describing: error))
-                            self.uploadFailed(key)
-                        case .success:
-                            UserDefaults.appGroup?.setQueryAnchor(for: remoteDataService, withRemoteDataType: .glucose, queryAnchor)
-                            continueUpload = queryAnchor != previousQueryAnchor
-                            self.uploadSucceeded(key)
-                        }
-                        semaphore.signal()
-                    }
                 }
             }
 
             semaphore.wait()
+            self.uploadFinished(key)
             self.uploadGroup.leave()
 
             if continueUpload {
@@ -440,31 +538,30 @@ extension RemoteDataServicesManager {
 
         dispatchQueue(for: remoteDataService, withRemoteDataType: .pumpEvent).async {
             let semaphore = DispatchSemaphore(value: 0)
+            self.uploadStarted(key)
             let previousQueryAnchor = UserDefaults.appGroup?.getQueryAnchor(for: remoteDataService, withRemoteDataType: .pumpEvent) ?? DoseStore.QueryAnchor()
             var continueUpload = false
-
-            self.doseStore.executePumpEventQuery(fromQueryAnchor: previousQueryAnchor, limit: remoteDataService.pumpEventDataLimit ?? Int.max) { result in
-                switch result {
-                case .failure(let error):
+            Task {
+                do {
+                    let (queryAnchor, data) = try await self.doseStore.executePumpEventQuery(fromQueryAnchor: previousQueryAnchor, limit: remoteDataService.pumpEventDataLimit ?? Int.max)
+                    do {
+                        try await remoteDataService.uploadPumpEventData(data)
+                        UserDefaults.appGroup?.setQueryAnchor(for: remoteDataService, withRemoteDataType: .pumpEvent, queryAnchor)
+                        continueUpload = queryAnchor != previousQueryAnchor
+                        await self.uploadSucceeded(key)
+                    } catch {
+                        self.log.error("Error synchronizing pump event data: %{public}@", String(describing: error))
+                        await self.uploadFailed(key, error: error)
+                    }
+                    semaphore.signal()
+                } catch {
                     self.log.error("Error querying pump event data: %{public}@", String(describing: error))
                     semaphore.signal()
-                case .success(let queryAnchor, let data):
-                    remoteDataService.uploadPumpEventData(data) { result in
-                        switch result {
-                        case .failure(let error):
-                            self.log.error("Error synchronizing pump event data: %{public}@", String(describing: error))
-                            self.uploadFailed(key)
-                        case .success:
-                            UserDefaults.appGroup?.setQueryAnchor(for: remoteDataService, withRemoteDataType: .pumpEvent, queryAnchor)
-                            continueUpload = queryAnchor != previousQueryAnchor
-                            self.uploadSucceeded(key)
-                        }
-                        semaphore.signal()
-                    }
                 }
             }
 
             semaphore.wait()
+            self.uploadFinished(key)
             self.uploadGroup.leave()
 
             if continueUpload {
@@ -482,24 +579,25 @@ extension RemoteDataServicesManager {
 
         dispatchQueue(for: remoteDataService, withRemoteDataType: .settings).async {
             let semaphore = DispatchSemaphore(value: 0)
+            self.uploadStarted(key)
             let previousQueryAnchor = UserDefaults.appGroup?.getQueryAnchor(for: remoteDataService, withRemoteDataType: .settings) ?? SettingsStore.QueryAnchor()
             var continueUpload = false
 
-            self.settingsStore.executeSettingsQuery(fromQueryAnchor: previousQueryAnchor, limit: remoteDataService.settingsDataLimit ?? Int.max) { result in
+            self.settingsProvider.executeSettingsQuery(fromQueryAnchor: previousQueryAnchor, limit: remoteDataService.settingsDataLimit ?? Int.max) { result in
                 switch result {
                 case .failure(let error):
                     self.log.error("Error querying settings data: %{public}@", String(describing: error))
                     semaphore.signal()
                 case .success(let queryAnchor, let data):
-                    remoteDataService.uploadSettingsData(data) { result in
-                        switch result {
-                        case .failure(let error):
-                            self.log.error("Error synchronizing settings data: %{public}@", String(describing: error))
-                            self.uploadFailed(key)
-                        case .success:
+                    Task {
+                        do {
+                            try await remoteDataService.uploadSettingsData(data)
                             UserDefaults.appGroup?.setQueryAnchor(for: remoteDataService, withRemoteDataType: .settings, queryAnchor)
                             continueUpload = queryAnchor != previousQueryAnchor
-                            self.uploadSucceeded(key)
+                            await self.uploadSucceeded(key)
+                        } catch {
+                            self.log.error("Error synchronizing settings data: %{public}@", String(describing: error))
+                            await self.uploadFailed(key, error: error)
                         }
                         semaphore.signal()
                     }
@@ -507,6 +605,7 @@ extension RemoteDataServicesManager {
             }
 
             semaphore.wait()
+            self.uploadFinished(key)
             self.uploadGroup.leave()
 
             if continueUpload {
@@ -524,25 +623,113 @@ extension RemoteDataServicesManager {
 
         dispatchQueue(for: remoteDataService, withRemoteDataType: .overrides).async {
             let semaphore = DispatchSemaphore(value: 0)
+            self.uploadStarted(key)
 
             let queryAnchor = UserDefaults.appGroup?.getQueryAnchor(for: remoteDataService, withRemoteDataType: .overrides) ?? TemporaryScheduleOverrideHistory.QueryAnchor()
 
             let (overrides, deletedOverrides, newAnchor) = self.overrideHistory.queryByAnchor(queryAnchor)
 
-            remoteDataService.uploadTemporaryOverrideData(updated: overrides, deleted: deletedOverrides) { result in
-                switch result {
-                case .failure(let error):
-                    self.log.error("Error synchronizing temporary override data: %{public}@", String(describing: error))
-                    self.uploadFailed(key)
-                case .success:
+            Task {
+                do {
+                    try await remoteDataService.uploadTemporaryOverrideData(updated: overrides, deleted: deletedOverrides)
                     UserDefaults.appGroup?.setQueryAnchor(for: remoteDataService, withRemoteDataType: .overrides, newAnchor)
-                    self.uploadSucceeded(key)
+                    await self.uploadSucceeded(key)
+                } catch {
+                    self.log.error("Error synchronizing temporary override data: %{public}@", String(describing: error))
+                    await self.uploadFailed(key, error: error)
+                }
+                semaphore.signal()
+            }
+
+            semaphore.wait()
+            self.uploadFinished(key)
+            self.uploadGroup.leave()
+        }
+    }
+}
+
+extension RemoteDataServicesManager {
+    private func uploadExerciseData(to remoteDataService: RemoteDataService) {
+        guard UserDefaults.standard.sharesExerciseData else {
+            return
+        }
+
+        uploadGroup.enter()
+
+        let key = UploadTaskKey(serviceIdentifier: remoteDataService.pluginIdentifier, remoteDataType: .exercise)
+
+        dispatchQueue(key).async {
+            let semaphore = DispatchSemaphore(value: 0)
+            let previousQueryAnchor = UserDefaults.appGroup?.getQueryAnchor(for: remoteDataService, withRemoteDataType: .exercise) ?? ExerciseStore.QueryAnchor()
+            var continueUpload = false
+
+            Task {
+                do {
+                    let (queryAnchor, added, deleted) = try await self.exerciseStore.executeWorkoutQuery(fromQueryAnchor: previousQueryAnchor, limit: remoteDataService.exerciseDataLimit ?? HKObjectQueryNoLimit)
+                    try await remoteDataService.uploadExerciseData(added: added, deleted: deleted)
+                    UserDefaults.appGroup?.setQueryAnchor(for: remoteDataService, withRemoteDataType: .exercise, queryAnchor)
+                    continueUpload = queryAnchor != previousQueryAnchor
+                    await self.uploadSucceeded(key)
+                } catch {
+                    self.log.error("Error synchronizing exercise data: %{public}@", String(describing: error))
+                    await self.uploadFailed(key, error: error)
                 }
                 semaphore.signal()
             }
 
             semaphore.wait()
             self.uploadGroup.leave()
+
+            if continueUpload {
+                Task { @MainActor in
+                    self.uploadExerciseData(to: remoteDataService)
+                }
+            }
+        }
+    }
+
+    private func uploadHealthSamples(to remoteDataService: RemoteDataService) {
+        guard UserDefaults.standard.sharesExerciseData, let limit = remoteDataService.healthSampleDataLimit else {
+            return
+        }
+
+        uploadGroup.enter()
+
+        let key = UploadTaskKey(serviceIdentifier: remoteDataService.pluginIdentifier, remoteDataType: .healthSamples)
+
+        dispatchQueue(key).async {
+            let semaphore = DispatchSemaphore(value: 0)
+            var queryAnchor = UserDefaults.appGroup?.getQueryAnchor(for: remoteDataService, withRemoteDataType: .healthSamples) ?? ExerciseStore.HealthSampleQueryAnchor()
+            var continueUpload = false
+
+            Task {
+                do {
+                    for kind in StoredHealthSample.Kind.allCases {
+                        let previous = queryAnchor.anchors[kind] ?? ExerciseStore.QueryAnchor()
+                        let (anchor, added, deleted) = try await self.exerciseStore.executeSampleQuery(kind: kind, fromQueryAnchor: previous, limit: limit)
+                        if !added.isEmpty || !deleted.isEmpty {
+                            try await remoteDataService.uploadHealthSamples(kind: kind, added: added, deleted: deleted)
+                        }
+                        queryAnchor.anchors[kind] = anchor
+                        UserDefaults.appGroup?.setQueryAnchor(for: remoteDataService, withRemoteDataType: .healthSamples, queryAnchor)
+                        continueUpload = continueUpload || anchor != previous
+                    }
+                    await self.uploadSucceeded(key)
+                } catch {
+                    self.log.error("Error synchronizing health samples: %{public}@", String(describing: error))
+                    await self.uploadFailed(key, error: error)
+                }
+                semaphore.signal()
+            }
+
+            semaphore.wait()
+            self.uploadGroup.leave()
+
+            if continueUpload {
+                Task { @MainActor in
+                    self.uploadHealthSamples(to: remoteDataService)
+                }
+            }
         }
     }
 }
@@ -551,10 +738,11 @@ extension RemoteDataServicesManager {
     private func uploadCgmEventData(to remoteDataService: RemoteDataService) {
         uploadGroup.enter()
 
-        let key = UploadTaskKey(serviceIdentifier: remoteDataService.pluginIdentifier, remoteDataType: .pumpEvent)
+        let key = UploadTaskKey(serviceIdentifier: remoteDataService.pluginIdentifier, remoteDataType: .cgmEvent)
 
         dispatchQueue(for: remoteDataService, withRemoteDataType: .cgmEvent).async {
             let semaphore = DispatchSemaphore(value: 0)
+            self.uploadStarted(key)
             let previousQueryAnchor = UserDefaults.appGroup?.getQueryAnchor(for: remoteDataService, withRemoteDataType: .cgmEvent) ?? CgmEventStore.QueryAnchor()
             var continueUpload = false
 
@@ -564,15 +752,15 @@ extension RemoteDataServicesManager {
                     self.log.error("Error querying cgm event data: %{public}@", String(describing: error))
                     semaphore.signal()
                 case .success(let queryAnchor, let data):
-                    remoteDataService.uploadCgmEventData(data) { result in
-                        switch result {
-                        case .failure(let error):
-                            self.log.error("Error synchronizing cgm event data: %{public}@", String(describing: error))
-                            self.uploadFailed(key)
-                        case .success:
+                    Task {
+                        do {
+                            try await remoteDataService.uploadCgmEventData(data)
                             UserDefaults.appGroup?.setQueryAnchor(for: remoteDataService, withRemoteDataType: .cgmEvent, queryAnchor)
                             continueUpload = queryAnchor != previousQueryAnchor
-                            self.uploadSucceeded(key)
+                            await self.uploadSucceeded(key)
+                        } catch {
+                            self.log.error("Error synchronizing cgm event data: %{public}@", String(describing: error))
+                            await self.uploadFailed(key, error: error)
                         }
                         semaphore.signal()
                     }
@@ -580,12 +768,28 @@ extension RemoteDataServicesManager {
             }
 
             semaphore.wait()
+            self.uploadFinished(key)
             self.uploadGroup.leave()
 
             if continueUpload {
-                self.uploadPumpEventData(to: remoteDataService)
+                self.uploadCgmEventData(to: remoteDataService)
             }
         }
+    }
+}
+
+// RemoteDataServiceDelegate
+extension RemoteDataServicesManager: RemoteDataServiceDelegate {
+    func automationHistory(from start: Date, to end: Date) async throws -> [AbsoluteScheduleValue<Bool>] {
+        try await automationHistoryProvider.automationHistory(from: start, to: end)
+    }
+    
+    func getBasalHistory(startDate: Date, endDate: Date) async throws -> [AbsoluteScheduleValue<Double>] {
+        try await settingsProvider.getBasalHistory(startDate: startDate, endDate: endDate)
+    }
+    
+    func fetchDeviceLogs(startDate: Date, endDate: Date) async throws -> [StoredDeviceLogEntry] {
+        return try await deviceLog.fetch(startDate: startDate, endDate: endDate)
     }
 }
 
@@ -618,8 +822,10 @@ extension RemoteDataServicesManager {
     }
 }
 
+extension RemoteDataServicesManager: UploadEventListener { }
+
 protocol RemoteDataServicesManagerDelegate: AnyObject {
-    var shouldSyncToRemoteService: Bool {get}
+    var shouldSyncGlucoseToRemoteService: Bool { get }
 }
 
 
