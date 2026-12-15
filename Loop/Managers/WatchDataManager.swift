@@ -461,7 +461,11 @@ final class WatchDataManager: NSObject {
             context.glucoseDisplayTier = settings.glucoseDisplayTier(for: glucose)
         }
         if let eventual = context.predictedGlucose?.values.last {
-            context.eventualGlucoseDisplayTier = settings.glucoseDisplayTier(forPredicted: eventual.quantity, at: eventual.startDate)
+            context.eventualGlucoseDisplayTier = settings.glucoseDisplayTier(
+                forPredicted: eventual.quantity,
+                at: eventual.startDate,
+                correctionRange: temporaryPresetsManager.effectiveCorrectionRangeSchedule()
+            )
         }
 
         let insulinEffectLevel = loopDataManager.insulinEffectAssessment.level

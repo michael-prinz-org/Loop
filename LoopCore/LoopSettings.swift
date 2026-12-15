@@ -373,12 +373,14 @@ extension LoopSettings {
 
     /// Tier for a predicted value, which is judged against the correction range rather than the display
     /// range: green means Loop expects to land in target. The urgent thresholds still apply.
-    public func glucoseDisplayTier(forPredicted quantity: LoopQuantity, at date: Date) -> GlucoseDisplayTier {
+    /// - Parameter correctionRange: the correction range in effect, with any active preset applied
+    ///   (presets live in the app's `TemporaryPresetsManager`, not in these settings).
+    public func glucoseDisplayTier(forPredicted quantity: LoopQuantity, at date: Date, correctionRange: GlucoseRangeSchedule?) -> GlucoseDisplayTier {
         if glucoseDisplayRange.isUrgent(quantity) {
             return .urgent
         }
 
-        guard let targetRange = effectiveGlucoseTargetRangeSchedule()?.quantityRange(at: date) else {
+        guard let targetRange = correctionRange?.quantityRange(at: date) else {
             return glucoseDisplayTier(for: quantity)
         }
 

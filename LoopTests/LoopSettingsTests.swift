@@ -115,18 +115,25 @@ class LoopSettingsTests: XCTestCase {
     }
 
     func testPredictedGlucoseTierUsesCorrectionRange() {
-        var settings = LoopSettings()
-        settings.glucoseTargetRangeSchedule = GlucoseRangeSchedule(
+        let settings = LoopSettings()
+        let correctionRange = GlucoseRangeSchedule(
             unit: .milligramsPerDeciliter,
             dailyItems: [RepeatingScheduleValue(startTime: 0, value: DoubleRange(minValue: 100, maxValue: 120))]
         )
 
         let date = Date()
-        XCTAssertEqual(settings.glucoseDisplayTier(forPredicted: mgdL(110), at: date), .inRange)
+        XCTAssertEqual(settings.glucoseDisplayTier(forPredicted: mgdL(110), at: date, correctionRange: correctionRange), .inRange)
         // Comfortably safe, but outside target: Loop does not expect to land in range.
-        XCTAssertEqual(settings.glucoseDisplayTier(forPredicted: mgdL(98), at: date), .outOfRange)
-        XCTAssertEqual(settings.glucoseDisplayTier(forPredicted: mgdL(53), at: date), .urgent)
-        XCTAssertEqual(settings.glucoseDisplayTier(forPredicted: mgdL(260), at: date), .urgent)
+        XCTAssertEqual(settings.glucoseDisplayTier(forPredicted: mgdL(98), at: date, correctionRange: correctionRange), .outOfRange)
+        XCTAssertEqual(settings.glucoseDisplayTier(forPredicted: mgdL(53), at: date, correctionRange: correctionRange), .urgent)
+        XCTAssertEqual(settings.glucoseDisplayTier(forPredicted: mgdL(260), at: date, correctionRange: correctionRange), .urgent)
+    }
+
+    func testPredictedGlucoseTierWithoutCorrectionRangeUsesDisplayRange() {
+        let settings = LoopSettings()
+        let date = Date()
+        XCTAssertEqual(settings.glucoseDisplayTier(forPredicted: mgdL(98), at: date, correctionRange: nil), .inRange)
+        XCTAssertEqual(settings.glucoseDisplayTier(forPredicted: mgdL(200), at: date, correctionRange: nil), .outOfRange)
     }
 
     func testTrendTier() {
