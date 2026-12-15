@@ -84,8 +84,9 @@ public struct LiveActivitySettings: Codable, Equatable {
     public var addPredictiveLine: Bool
     public var bottomRowConfiguration: [BottomRowConfiguration]
 
-    // Glucose colours follow the glucose range in the therapy settings; earlier versions also stored
-    // useLimits and their own chart limits here, which are now ignored.
+    // Glucose colours follow the glucose display range (`LoopSettings.glucoseDisplayRange`, edited in
+    // Settings › Display); earlier versions also stored useLimits and their own chart limits here, which
+    // are now ignored.
     private enum CodingKeys: String, CodingKey {
         case enabled
         case mode

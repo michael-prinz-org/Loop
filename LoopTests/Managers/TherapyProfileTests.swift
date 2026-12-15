@@ -9,8 +9,6 @@ import LoopKitUI
 @testable import Loop
 
 final class TherapyProfileTests: XCTestCase {
-    /// 2023-11-14 00:00:00 UTC
-    private let t0 = Date(timeIntervalSince1970: 1_699_920_000)
     private let hour: TimeInterval = 3600
 
     private func profile(concentration: Int? = nil, isStandard: Bool? = nil) -> SavedTherapyProfile {
@@ -24,31 +22,6 @@ final class TherapyProfileTests: XCTestCase {
             maximumBolus: 10,
             insulinConcentration: concentration
         )
-    }
-
-    // MARK: Pod status
-
-    func testPodActiveReadFromRawPumpManager() {
-        XCTAssertEqual(PodStatus.podActive(rawPumpManager: nil), false)
-        XCTAssertEqual(PodStatus.podActive(rawPumpManager: ["managerIdentifier": "Omni", "state": ["podState": ["address": 1]]]), true)
-        XCTAssertEqual(PodStatus.podActive(rawPumpManager: ["managerIdentifier": "Omni", "state": [String: Any]()]), false)
-        XCTAssertNil(PodStatus.podActive(rawPumpManager: ["managerIdentifier": "Minimed500", "state": [String: Any]()]))
-    }
-
-    func testPodStartReadFromRawPumpManager() {
-        let omnipod: [String: Any] = ["managerIdentifier": "Omni", "state": ["podState": ["activatedAt": t0]]]
-        XCTAssertEqual(PodStatus(rawPumpManager: omnipod), PodStatus(isActive: true, activatedAt: t0))
-        XCTAssertEqual(PodStatus(rawPumpManager: ["managerIdentifier": "Omni", "state": ["podState": ["address": 1]]]), PodStatus(isActive: true, activatedAt: nil))
-        XCTAssertEqual(PodStatus(rawPumpManager: ["managerIdentifier": "Omni", "state": [String: Any]()]), PodStatus(isActive: false, activatedAt: nil))
-        XCTAssertEqual(PodStatus(rawPumpManager: ["managerIdentifier": "Minimed500", "state": [String: Any]()]), .unknown)
-    }
-
-    func testPodWakeUpsReadFromRawPumpManager() {
-        let omnipod: [String: Any] = ["managerIdentifier": "Omni", "state": ["podWakeUpCount": 12, "lastPodWakeUpDate": t0]]
-        let status = PodStatus(rawPumpManager: omnipod)
-        XCTAssertEqual(status.wakeUpCount, 12)
-        XCTAssertEqual(status.lastWakeUpDate, t0)
-        XCTAssertNil(PodStatus(rawPumpManager: nil).wakeUpCount)
     }
 
     // MARK: Profiles

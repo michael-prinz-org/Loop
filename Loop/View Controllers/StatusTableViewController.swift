@@ -1274,9 +1274,6 @@ final class StatusTableViewController: LoopChartsTableViewController {
 
             if let indexPath = tableView.indexPath(for: cell) {
                 self.tableView(tableView, updateSubtitleFor: cell, at: indexPath)
-                if Section(rawValue: indexPath.section)! == .charts {
-                    clearChartFooter(cell)
-                }
             }
         }
         updateActiveInsulinAndCarbsCell()
@@ -1425,14 +1422,12 @@ final class StatusTableViewController: LoopChartsTableViewController {
                 cell.setTitleLabelText(label: NSLocalizedString("Glucose", comment: "The title of the glucose and prediction graph"))
                 cell.setTitleTextColor(color: ChartColorPalette.primary.glucoseTint)
                 cell.doesNavigate = settingsManager.dosingEnabled || !FeatureFlags.simpleBolusCalculatorEnabled
-                clearChartFooter(cell)
             case .dose:
                 cell.setChartGenerator(generator: { [weak self] (frame) in
                     return self?.scrollableChart(.dose, frame: frame)
                 })
                 cell.setTitleLabelText(label: NSLocalizedString("Insulin Delivery", comment: "The title of the insulin delivery graph"))
                 cell.setTitleTextColor(color: ChartColorPalette.primary.insulinTint)
-                clearChartFooter(cell)
             case .timeWindow, .activeInsulinAndCarbs, .insulinEffect:
                 break
             }
@@ -1529,54 +1524,6 @@ final class StatusTableViewController: LoopChartsTableViewController {
         }
     }
     
-    private var iobFooterText: Text? {
-        if let lastManualDose = loopManager.lastManualBolus,
-           let formattedBolusValue = insulinFormatter.string(from: LoopQuantity(unit: .internationalUnit, doubleValue: lastManualDose.amount)) {
-
-            let hoursDifference = Date().timeIntervalSince(lastManualDose.startDate) / 3600
-
-            // Build a single Text view
-            let footerText: Text
-            let lastBolusLabel = Text("Last Bolus: ")
-            let lastBolusValue = Text("\(formattedBolusValue) ").fontWeight(.semibold)
-            let icon = Text(Image(systemName: "hourglass.bottomhalf.filled")).foregroundStyle(.secondary)
-            let exactTime = Text("at \(lastManualDose.startDate.formatted(date: .omitted, time: .shortened))").foregroundStyle(.secondary)
-            let roundedTime = Text(" \(Int(hoursDifference.rounded())) hours ago").foregroundStyle(.secondary)
-
-            switch hoursDifference {
-            case ..<6:
-                footerText = lastBolusLabel + lastBolusValue + exactTime
-            case 6..<12:
-                footerText = lastBolusLabel + lastBolusValue.foregroundStyle(.secondary) + icon + roundedTime
-            default:
-                footerText = lastBolusLabel + icon + roundedTime
-            }
-
-            return footerText
-        } else {
-            return nil
-        }
-    }
-
-    @ViewBuilder
-    private func iobFooterViewContent() -> some View {
-        if let iobFooterText = iobFooterText {
-            iobFooterText
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.leading, 36)
-                .padding(.vertical)
-                .accessibilityIdentifier("text_ActiveInsulinFooter")
-        }
-    }
-
-    /// Clears any footer from a (possibly recycled) chart cell. Uses the hide branch of
-    /// `setFooterView`, which keeps the hosting controller in place so the Active Insulin row
-    /// can still re-populate its "Last Bolus" footer — while preventing that footer from
-    /// leaking onto the Glucose/Carbs rows through cell reuse.
-    private func clearChartFooter(_ cell: ChartTableViewCell) {
-        cell.setFooterView(content: nil as (() -> EmptyView)?)
-    }
-
     private func tableView(_ tableView: UITableView, updateSubtitleFor cell: ChartTableViewCell, at indexPath: IndexPath) {
         switch Section(rawValue: indexPath.section)! {
         case .charts:
@@ -2681,21 +2628,9 @@ extension StatusTableViewController: SettingsViewModelDelegate {
         }
     }
 
-    func podCommunicationIntervalEnabledChanged(_ enabled: Bool) {
+    func podCommunicationSettingsChanged(_ podCommunication: PodCommunicationSettings) {
         settingsManager.mutateLoopSettings { settings in
-            settings.podCommunicationIntervalEnabled = enabled
-        }
-    }
-
-    func podCommunicationIntervalChanged(_ interval: TimeInterval) {
-        settingsManager.mutateLoopSettings { settings in
-            settings.podCommunicationInterval = LoopSettings.clampedPodCommunicationInterval(interval)
-        }
-    }
-
-    func suppressPodCommunicationInBackgroundChanged(_ enabled: Bool) {
-        settingsManager.mutateLoopSettings { settings in
-            settings.suppressPodCommunicationInBackground = enabled
+            settings.podCommunication = podCommunication
         }
     }
 

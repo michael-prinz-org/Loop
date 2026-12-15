@@ -19,18 +19,15 @@ struct SystemStatusWidgetEntryView: View {
     var entry: StatusWidgetTimelimeEntry
     
     var freshness: LoopCompletionFreshness {
-        var age: TimeInterval
-        
-        if entry.closeLoop {
-            let lastLoopCompleted = entry.lastLoopCompleted ?? Date().addingTimeInterval(.minutes(16))
-            age = abs(min(0, lastLoopCompleted.timeIntervalSinceNow))
-        } else {
-            let mostRecentGlucoseDataDate = entry.mostRecentGlucoseDataDate ?? Date().addingTimeInterval(.minutes(16))
-            let mostRecentPumpDataDate = entry.mostRecentPumpDataDate ?? Date().addingTimeInterval(.minutes(16))
-            age = max(abs(min(0, mostRecentPumpDataDate.timeIntervalSinceNow)), abs(min(0, mostRecentGlucoseDataDate.timeIntervalSinceNow)))
+        // Same rule as LoopCompletionHUDView: when closed loop is off, always present fresh.
+        // Pump data age is no health signal in open loop, because routine syncs follow the
+        // pod communication interval (ADR 0001) rather than every glucose reading.
+        guard entry.closeLoop else {
+            return .fresh
         }
-        
-        return LoopCompletionFreshness(age: age)
+
+        let lastLoopCompleted = entry.lastLoopCompleted ?? Date().addingTimeInterval(.minutes(16))
+        return LoopCompletionFreshness(age: abs(min(0, lastLoopCompleted.timeIntervalSinceNow)))
     }
 
     var body: some View {

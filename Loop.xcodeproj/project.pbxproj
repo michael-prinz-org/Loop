@@ -769,10 +769,9 @@
 		ABD9218EB98C9216FBB04382 /* LoopKitTypeAliases.swift in Sources */ = {isa = PBXBuildFile; fileRef = 35FAEFD820F50BFF211AC6D9 /* LoopKitTypeAliases.swift */; };
 		AF79DFAB0F55143D66022668 /* LoopKitTypeAliases.swift in Sources */ = {isa = PBXBuildFile; fileRef = 35FAEFD820F50BFF211AC6D9 /* LoopKitTypeAliases.swift */; };
 		C0FFEE1A2B3C4D0000000101 /* InsulinEffectMonitor.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0FFEE1A2B3C4D0000000100 /* InsulinEffectMonitor.swift */; };
-		C0FFEE1A2B3C4D0000000103 /* PodStatus.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0FFEE1A2B3C4D0000000102 /* PodStatus.swift */; };
 		C0FFEE1A2B3C4D0000000105 /* SavedTherapyProfile.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0FFEE1A2B3C4D0000000104 /* SavedTherapyProfile.swift */; };
 		C0FFEE1A2B3C4D0000000107 /* StatusChartLayout.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0FFEE1A2B3C4D0000000106 /* StatusChartLayout.swift */; };
-		C0FFEE1A2B3C4D0000000109 /* GlucoseRangeCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0FFEE1A2B3C4D0000000108 /* GlucoseRangeCard.swift */; };
+		C0FFEE1A2B3C4D0000000109 /* GlucoseRangeSection.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0FFEE1A2B3C4D0000000108 /* GlucoseRangeSection.swift */; };
 		C0FFEE1A2B3C4D000000010B /* InsulinEffectViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0FFEE1A2B3C4D000000010A /* InsulinEffectViews.swift */; };
 		C0FFEE1A2B3C4D000000010D /* LogView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0FFEE1A2B3C4D000000010C /* LogView.swift */; };
 		C0FFEE1A2B3C4D000000010F /* SavedTherapyProfilesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0FFEE1A2B3C4D000000010E /* SavedTherapyProfilesView.swift */; };
@@ -1670,10 +1669,9 @@
 		36421A4B9676EF68CDDC4ECD /* AlgorithmBridge.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = AlgorithmBridge.swift; sourceTree = "<group>"; };
 		6C372374D3D3D9C5F8E3AD93 /* TemporaryScheduleOverrideAlgorithmTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TemporaryScheduleOverrideAlgorithmTests.swift; sourceTree = "<group>"; };
 		C0FFEE1A2B3C4D0000000100 /* InsulinEffectMonitor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InsulinEffectMonitor.swift; sourceTree = "<group>"; };
-		C0FFEE1A2B3C4D0000000102 /* PodStatus.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PodStatus.swift; sourceTree = "<group>"; };
 		C0FFEE1A2B3C4D0000000104 /* SavedTherapyProfile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedTherapyProfile.swift; sourceTree = "<group>"; };
 		C0FFEE1A2B3C4D0000000106 /* StatusChartLayout.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StatusChartLayout.swift; sourceTree = "<group>"; };
-		C0FFEE1A2B3C4D0000000108 /* GlucoseRangeCard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GlucoseRangeCard.swift; sourceTree = "<group>"; };
+		C0FFEE1A2B3C4D0000000108 /* GlucoseRangeSection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GlucoseRangeSection.swift; sourceTree = "<group>"; };
 		C0FFEE1A2B3C4D000000010A /* InsulinEffectViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InsulinEffectViews.swift; sourceTree = "<group>"; };
 		C0FFEE1A2B3C4D000000010C /* LogView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LogView.swift; sourceTree = "<group>"; };
 		C0FFEE1A2B3C4D000000010E /* SavedTherapyProfilesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedTherapyProfilesView.swift; sourceTree = "<group>"; };
@@ -1986,7 +1984,6 @@
 				D5E7CDB17CCE70885EE93850 /* SetupComparison.swift */,
 				C152B9F42C9C7D4A00ACBC06 /* AutomationHistoryEntry.swift */,
 				84213C882D94941000642E78 /* InsulinDeliveryLogEvent.swift */,
-				C0FFEE1A2B3C4D0000000102 /* PodStatus.swift */,
 				C0FFEE1A2B3C4D0000000104 /* SavedTherapyProfile.swift */,
 				C0FFEE1A2B3C4D0000000106 /* StatusChartLayout.swift */,
 			);
@@ -2333,7 +2330,7 @@
 				84D1F1A62D09053A00CB271F /* StatusTableView.swift */,
 				B429CAB22E97C7F300FA988E /* LoopStatusModalView.swift */,
 				CE102E23D8C1C1291EF66387 /* PluginPickerView.swift */,
-				C0FFEE1A2B3C4D0000000108 /* GlucoseRangeCard.swift */,
+				C0FFEE1A2B3C4D0000000108 /* GlucoseRangeSection.swift */,
 				C0FFEE1A2B3C4D000000010A /* InsulinEffectViews.swift */,
 				C0FFEE1A2B3C4D000000010C /* LogView.swift */,
 				C0FFEE1A2B3C4D000000010E /* SavedTherapyProfilesView.swift */,
@@ -3819,10 +3816,9 @@
 				43A51E1F1EB6D62A000736CC /* CarbAbsorptionViewController.swift in Sources */,
 				43776F901B8022E90074EA36 /* AppDelegate.swift in Sources */,
 				C0FFEE1A2B3C4D0000000101 /* InsulinEffectMonitor.swift in Sources */,
-				C0FFEE1A2B3C4D0000000103 /* PodStatus.swift in Sources */,
 				C0FFEE1A2B3C4D0000000105 /* SavedTherapyProfile.swift in Sources */,
 				C0FFEE1A2B3C4D0000000107 /* StatusChartLayout.swift in Sources */,
-				C0FFEE1A2B3C4D0000000109 /* GlucoseRangeCard.swift in Sources */,
+				C0FFEE1A2B3C4D0000000109 /* GlucoseRangeSection.swift in Sources */,
 				C0FFEE1A2B3C4D000000010B /* InsulinEffectViews.swift in Sources */,
 				C0FFEE1A2B3C4D000000010D /* LogView.swift in Sources */,
 				C0FFEE1A2B3C4D000000010F /* SavedTherapyProfilesView.swift in Sources */,

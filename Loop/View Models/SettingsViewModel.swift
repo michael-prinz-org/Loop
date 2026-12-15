@@ -51,9 +51,7 @@ public typealias PumpManagerViewModel = DeviceViewModel<PumpManagerDescriptor>
 public protocol SettingsViewModelDelegate: AnyObject {
     func dosingEnabledChanged(_: Bool)
     func dosingStrategyChanged(_: AutomaticDosingStrategy)
-    func podCommunicationIntervalEnabledChanged(_: Bool)
-    func podCommunicationIntervalChanged(_: TimeInterval)
-    func suppressPodCommunicationInBackgroundChanged(_: Bool)
+    func podCommunicationSettingsChanged(_: PodCommunicationSettings)
     func glucoseDisplayRangeChanged(_: GlucoseDisplayRange)
     var closedLoopDescriptiveText: String? { get }
     var automaticDosingEnabled: Bool { get set }
@@ -118,29 +116,23 @@ class SettingsViewModel {
         deviceManager?.cgmManager == nil || deviceManager?.cgmManager?.isInoperable == true || deviceManager?.cgmManager?.inSignalLoss == true || deviceManager?.pumpManager == nil || deviceManager?.pumpManager?.isInoperable == true || deviceManager?.pumpManager?.inSignalLoss == true || deviceManager?.hasBluetoothIssue != false
     }
 
-    var podCommunicationIntervalEnabled: Bool {
+    var podCommunication: PodCommunicationSettings {
         didSet {
-            delegate?.podCommunicationIntervalEnabledChanged(podCommunicationIntervalEnabled)
+            delegate?.podCommunicationSettingsChanged(podCommunication)
         }
     }
 
+    /// `podCommunication.interval` in minutes, for the interval picker.
     var podCommunicationIntervalMinutes: Double {
-        didSet {
-            delegate?.podCommunicationIntervalChanged(TimeInterval(minutes: podCommunicationIntervalMinutes))
-        }
-    }
-
-    var suppressPodCommunicationInBackground: Bool {
-        didSet {
-            delegate?.suppressPodCommunicationInBackgroundChanged(suppressPodCommunicationInBackground)
-        }
+        get { podCommunication.interval.minutes }
+        set { podCommunication.interval = TimeInterval(minutes: newValue) }
     }
 
     /// Smallest selectable pod communication interval, in minutes.
-    let minimumPodCommunicationIntervalMinutes: Double = LoopSettings.minimumPodCommunicationInterval.minutes
+    let minimumPodCommunicationIntervalMinutes: Double = PodCommunicationSettings.minimumInterval.minutes
 
     /// Largest selectable pod communication interval, in minutes.
-    let maximumPodCommunicationIntervalMinutes: Double = LoopSettings.maximumPodCommunicationInterval.minutes
+    let maximumPodCommunicationIntervalMinutes: Double = PodCommunicationSettings.maximumInterval.minutes
 
     /// Glucose thresholds in mg/dL, ordered urgent low < low < high < urgent high.
     var glucoseDisplayRange: GlucoseDisplayRange {
@@ -188,9 +180,7 @@ class SettingsViewModel {
                 therapySettings: @escaping () -> TherapySettings,
                 initialDosingEnabled: Bool,
                 automaticDosingStrategy: AutomaticDosingStrategy,
-                initialPodCommunicationIntervalEnabled: Bool,
-                initialPodCommunicationIntervalMinutes: Double,
-                initialSuppressPodCommunicationInBackground: Bool,
+                initialPodCommunication: PodCommunicationSettings,
                 initialGlucoseDisplayRange: GlucoseDisplayRange,
                 lastLoopCompletion: Published<Date?>.Publisher,
                 mostRecentGlucoseDataDate: Published<Date?>.Publisher,
@@ -211,9 +201,7 @@ class SettingsViewModel {
         self.therapySettings = therapySettings
         self.closedLoopPreference = initialDosingEnabled
         self.automaticDosingStrategy = automaticDosingStrategy
-        self.podCommunicationIntervalEnabled = initialPodCommunicationIntervalEnabled
-        self.podCommunicationIntervalMinutes = initialPodCommunicationIntervalMinutes
-        self.suppressPodCommunicationInBackground = initialSuppressPodCommunicationInBackground
+        self.podCommunication = initialPodCommunication
         self.glucoseDisplayRange = initialGlucoseDisplayRange
         self.lastLoopCompletion = nil
         self.mostRecentGlucoseDataDate = nil
@@ -295,9 +283,7 @@ extension SettingsViewModel {
                                  servicesViewModel: ServicesViewModel.preview,                                 therapySettings: { TherapySettings() },
                                  initialDosingEnabled: true,
                                  automaticDosingStrategy: .automaticBolus,
-                                 initialPodCommunicationIntervalEnabled: false,
-                                 initialPodCommunicationIntervalMinutes: LoopSettings.defaultPodCommunicationInterval.minutes,
-                                 initialSuppressPodCommunicationInBackground: false,
+                                 initialPodCommunication: PodCommunicationSettings(),
                                  initialGlucoseDisplayRange: GlucoseDisplayRange(),
                                  lastLoopCompletion: FakeLastLoopCompletionPublisher().$mockLastLoopCompletion,
                                  mostRecentGlucoseDataDate: FakeLastLoopCompletionPublisher().$mockLastLoopCompletion,

@@ -7,6 +7,8 @@
 
 import HealthKit
 import LoopKit
+import SwiftUI
+import UIKit
 
 public extension AutomaticDosingStrategy {
     var title: String {
@@ -44,29 +46,8 @@ public struct LoopSettings: Equatable {
 
     public var defaultRapidActingModel: ExponentialInsulinModelPreset?
 
-    /// Smallest allowed value for `podCommunicationInterval`.
-    public static let minimumPodCommunicationInterval: TimeInterval = .minutes(5)
-
-    /// Largest allowed value for `podCommunicationInterval`.
-    public static let maximumPodCommunicationInterval: TimeInterval = .minutes(60)
-
-    /// Default value for `podCommunicationInterval` when the user has not chosen one yet.
-    public static let defaultPodCommunicationInterval: TimeInterval = .minutes(15)
-
-    public static func clampedPodCommunicationInterval(_ interval: TimeInterval) -> TimeInterval {
-        min(max(interval, minimumPodCommunicationInterval), maximumPodCommunicationInterval)
-    }
-
-    /// When `true`, pump communication is throttled to `podCommunicationInterval`. The loop cycle itself keeps
-    /// running on every CGM reading; only suspends and stopping a high temp basal bypass the interval.
-    public var podCommunicationIntervalEnabled = false
-
-    /// User-configured pump communication interval, applied when `podCommunicationIntervalEnabled` is `true`. Clamped to `minimumPodCommunicationInterval...maximumPodCommunicationInterval`.
-    public var podCommunicationInterval: TimeInterval = LoopSettings.defaultPodCommunicationInterval
-
-    /// When `true`, the routine closed-loop freshness sync is skipped while the app is in the background.
-    /// Never blocks an automatic dose.
-    public var suppressPodCommunicationInBackground = false
+    /// Pod communication throttling (ADR 0001).
+    public var podCommunication = PodCommunicationSettings()
 
     public static let defaultGlucoseUrgentLow: Double = 54
     public static let defaultGlucoseLow: Double = 70
@@ -76,8 +57,8 @@ public struct LoopSettings: Equatable {
     /// Bounds accepted by the glucose display range editor, in mg/dL.
     public static let glucoseDisplayRangeBounds: ClosedRange<Double> = 40...400
 
-    /// Thresholds, in mg/dL, that colour glucose values on the watch complication and watch chart. Independent of the
-    /// therapy correction range and of Loop's own CGM status colours.
+    /// Thresholds, in mg/dL, that colour glucose values on the phone, the watch and the Live Activity. Independent of
+    /// the therapy correction range and of Loop's own CGM status colours.
     public var glucoseDisplayRange = GlucoseDisplayRange()
 
     public var glucoseUnit: LoopUnit? {
@@ -163,25 +144,8 @@ extension LoopSettings: RawRepresentable {
             self.automaticDosingStrategy = automaticDosingStrategy
         }
 
-        if let podCommunicationIntervalEnabled = rawValue["customLoopIntervalEnabled"] as? Bool {
-            self.podCommunicationIntervalEnabled = podCommunicationIntervalEnabled
-        }
-
-        if let podCommunicationInterval = rawValue["customLoopInterval"] as? TimeInterval {
-            self.podCommunicationInterval = LoopSettings.clampedPodCommunicationInterval(podCommunicationInterval)
-        }
-
-        if let suppressPodCommunicationInBackground = rawValue["suppressPodCommunicationInBackground"] as? Bool {
-            self.suppressPodCommunicationInBackground = suppressPodCommunicationInBackground
-        }
-
-        let defaultRange = GlucoseDisplayRange()
-        self.glucoseDisplayRange = GlucoseDisplayRange(
-            urgentLow: rawValue["glucoseUrgentLow"] as? Double ?? defaultRange.urgentLow,
-            low: rawValue["glucoseLow"] as? Double ?? defaultRange.low,
-            high: rawValue["glucoseHigh"] as? Double ?? defaultRange.high,
-            urgentHigh: rawValue["glucoseUrgentHigh"] as? Double ?? defaultRange.urgentHigh
-        )
+        self.podCommunication = PodCommunicationSettings(storedValue: { rawValue[$0.rawValue] })
+        self.glucoseDisplayRange = GlucoseDisplayRange(storedValue: { rawValue[$0.rawValue] as? Double })
     }
 
     public var rawValue: RawValue {
@@ -197,15 +161,77 @@ extension LoopSettings: RawRepresentable {
         raw["maximumBolus"] = maximumBolus
         raw["minimumBGGuard"] = suspendThreshold?.rawValue
         raw["dosingStrategy"] = automaticDosingStrategy.rawValue
-        raw["customLoopIntervalEnabled"] = podCommunicationIntervalEnabled
-        raw["customLoopInterval"] = podCommunicationInterval
-        raw["suppressPodCommunicationInBackground"] = suppressPodCommunicationInBackground
-        raw["glucoseUrgentLow"] = glucoseDisplayRange.urgentLow
-        raw["glucoseLow"] = glucoseDisplayRange.low
-        raw["glucoseHigh"] = glucoseDisplayRange.high
-        raw["glucoseUrgentHigh"] = glucoseDisplayRange.urgentHigh
+        for key in PodCommunicationSettings.StoredKey.allCases {
+            raw[key.rawValue] = podCommunication.storedValue(for: key)
+        }
+        for key in GlucoseDisplayRange.StoredKey.allCases {
+            raw[key.rawValue] = glucoseDisplayRange.storedValue(for: key)
+        }
         
         return raw
+    }
+}
+
+/// The pod communication throttling options (ADR 0001).
+public struct PodCommunicationSettings: Equatable {
+    /// Smallest allowed value for `interval`.
+    public static let minimumInterval: TimeInterval = .minutes(5)
+
+    /// Largest allowed value for `interval`.
+    public static let maximumInterval: TimeInterval = .minutes(60)
+
+    /// Value for `interval` when the user has not chosen one yet.
+    public static let defaultInterval: TimeInterval = .minutes(15)
+
+    public static func clampedInterval(_ interval: TimeInterval) -> TimeInterval {
+        min(max(interval, minimumInterval), maximumInterval)
+    }
+
+    /// When `true`, pod communication is throttled to `interval`. The loop cycle itself keeps running on
+    /// every CGM reading; only suspends and stopping a high temp basal bypass the interval.
+    public var isIntervalEnabled: Bool
+
+    /// The pod communication interval, applied when `isIntervalEnabled` is `true`. Always within
+    /// `minimumInterval...maximumInterval`.
+    public var interval: TimeInterval {
+        didSet {
+            interval = Self.clampedInterval(interval)
+        }
+    }
+
+    /// Background sync skipping: no routine sync while the app is in the background. Never blocks an
+    /// automatic dose.
+    public var skipsRoutineSyncInBackground: Bool
+
+    public init(isIntervalEnabled: Bool = false, interval: TimeInterval = defaultInterval, skipsRoutineSyncInBackground: Bool = false) {
+        self.isIntervalEnabled = isIntervalEnabled
+        self.interval = Self.clampedInterval(interval)
+        self.skipsRoutineSyncInBackground = skipsRoutineSyncInBackground
+    }
+
+    /// The names the values are stored under, in LoopSettings' raw value and (prefixed) in UserDefaults.
+    /// They keep the names of earlier versions, so stored settings carry over.
+    public enum StoredKey: String, CaseIterable {
+        case isIntervalEnabled = "customLoopIntervalEnabled"
+        case interval = "customLoopInterval"
+        case skipsRoutineSyncInBackground = "suppressPodCommunicationInBackground"
+    }
+
+    /// Builds the settings from stored values; a missing value keeps its default.
+    public init(storedValue: (StoredKey) -> Any?) {
+        self.init(
+            isIntervalEnabled: storedValue(.isIntervalEnabled) as? Bool ?? false,
+            interval: storedValue(.interval) as? TimeInterval ?? Self.defaultInterval,
+            skipsRoutineSyncInBackground: storedValue(.skipsRoutineSyncInBackground) as? Bool ?? false
+        )
+    }
+
+    public func storedValue(for key: StoredKey) -> Any {
+        switch key {
+        case .isIntervalEnabled: return isIntervalEnabled
+        case .interval: return interval
+        case .skipsRoutineSyncInBackground: return skipsRoutineSyncInBackground
+        }
     }
 }
 
@@ -214,6 +240,35 @@ public enum GlucoseDisplayTier: Int {
     case inRange
     case outOfRange
     case urgent
+}
+
+extension GlucoseDisplayTier {
+    // The system colours on the phone, the watch and the Live Activity alike.
+    #if os(watchOS)
+    private static let inRangeColor = UIColor(Color.green)
+    private static let outOfRangeColor = UIColor(Color.orange)
+    private static let urgentColor = UIColor(Color.red)
+    #else
+    private static let inRangeColor = UIColor.systemGreen
+    private static let outOfRangeColor = UIColor.systemOrange
+    private static let urgentColor = UIColor.systemRed
+    #endif
+
+    public var color: UIColor {
+        switch self {
+        case .inRange:
+            return Self.inRangeColor
+        case .outOfRange:
+            return Self.outOfRangeColor
+        case .urgent:
+            return Self.urgentColor
+        }
+    }
+
+    /// Slightly translucent so overlapping chart points and lines stay readable.
+    public var chartColor: UIColor {
+        color.withAlphaComponent(0.8)
+    }
 }
 
 extension GlucoseTrend {
@@ -266,6 +321,34 @@ public struct GlucoseDisplayRange: Codable, Hashable {
         self.low = max(low, self.urgentLow + Self.minimumSeparation)
         self.high = max(high, self.low + Self.minimumSeparation)
         self.urgentHigh = min(max(urgentHigh, self.high + Self.minimumSeparation), bounds.upperBound)
+    }
+
+    /// The names the thresholds are stored under, in LoopSettings' raw value and (prefixed) in UserDefaults.
+    public enum StoredKey: String, CaseIterable {
+        case urgentLow = "glucoseUrgentLow"
+        case low = "glucoseLow"
+        case high = "glucoseHigh"
+        case urgentHigh = "glucoseUrgentHigh"
+    }
+
+    /// Builds the range from stored thresholds; a missing one keeps its default.
+    public init(storedValue: (StoredKey) -> Double?) {
+        let defaultRange = GlucoseDisplayRange()
+        self.init(
+            urgentLow: storedValue(.urgentLow) ?? defaultRange.urgentLow,
+            low: storedValue(.low) ?? defaultRange.low,
+            high: storedValue(.high) ?? defaultRange.high,
+            urgentHigh: storedValue(.urgentHigh) ?? defaultRange.urgentHigh
+        )
+    }
+
+    public func storedValue(for key: StoredKey) -> Double {
+        switch key {
+        case .urgentLow: return urgentLow
+        case .low: return low
+        case .high: return high
+        case .urgentHigh: return urgentHigh
+        }
     }
 
     public func isUrgent(_ quantity: LoopQuantity) -> Bool {

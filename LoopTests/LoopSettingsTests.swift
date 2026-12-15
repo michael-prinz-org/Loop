@@ -17,41 +17,57 @@ import LoopKit
 class LoopSettingsTests: XCTestCase {
     func testPodCommunicationIntervalRawValueRoundTrip() {
         var settings = LoopSettings()
-        settings.podCommunicationIntervalEnabled = true
-        settings.podCommunicationInterval = .minutes(30)
+        settings.podCommunication.isIntervalEnabled = true
+        settings.podCommunication.interval = .minutes(30)
 
         let restored = LoopSettings(rawValue: settings.rawValue)
-        XCTAssertEqual(restored?.podCommunicationIntervalEnabled, true)
-        XCTAssertEqual(restored?.podCommunicationInterval, .minutes(30))
+        XCTAssertEqual(restored?.podCommunication.isIntervalEnabled, true)
+        XCTAssertEqual(restored?.podCommunication.interval, .minutes(30))
     }
 
     func testPodCommunicationIntervalDefaults() {
         let settings = LoopSettings()
-        XCTAssertFalse(settings.podCommunicationIntervalEnabled)
-        XCTAssertEqual(settings.podCommunicationInterval, LoopSettings.defaultPodCommunicationInterval)
+        XCTAssertFalse(settings.podCommunication.isIntervalEnabled)
+        XCTAssertEqual(settings.podCommunication.interval, PodCommunicationSettings.defaultInterval)
     }
 
     func testPodCommunicationIntervalClampedOnDecode() {
         var raw = LoopSettings().rawValue
         // Stored under the earlier key name
         raw["customLoopInterval"] = TimeInterval.minutes(120)
-        XCTAssertEqual(LoopSettings(rawValue: raw)?.podCommunicationInterval, LoopSettings.maximumPodCommunicationInterval)
+        XCTAssertEqual(LoopSettings(rawValue: raw)?.podCommunication.interval, PodCommunicationSettings.maximumInterval)
 
         raw["customLoopInterval"] = TimeInterval.minutes(1)
-        XCTAssertEqual(LoopSettings(rawValue: raw)?.podCommunicationInterval, LoopSettings.minimumPodCommunicationInterval)
+        XCTAssertEqual(LoopSettings(rawValue: raw)?.podCommunication.interval, PodCommunicationSettings.minimumInterval)
     }
 
-    func testSuppressPodCommunicationInBackgroundRawValueRoundTrip() {
+    func testSkipsRoutineSyncInBackgroundRawValueRoundTrip() {
         var settings = LoopSettings()
-        settings.suppressPodCommunicationInBackground = true
+        settings.podCommunication.skipsRoutineSyncInBackground = true
 
         let restored = LoopSettings(rawValue: settings.rawValue)
-        XCTAssertEqual(restored?.suppressPodCommunicationInBackground, true)
+        XCTAssertEqual(restored?.podCommunication.skipsRoutineSyncInBackground, true)
     }
 
-    func testSuppressPodCommunicationInBackgroundDefaults() {
+    func testSkipsRoutineSyncInBackgroundDefaults() {
         let settings = LoopSettings()
-        XCTAssertFalse(settings.suppressPodCommunicationInBackground)
+        XCTAssertFalse(settings.podCommunication.skipsRoutineSyncInBackground)
+    }
+
+    func testPodCommunicationKeepsStoredKeyNames() {
+        var settings = LoopSettings()
+        settings.podCommunication = PodCommunicationSettings(isIntervalEnabled: true, interval: .minutes(20), skipsRoutineSyncInBackground: true)
+
+        let raw = settings.rawValue
+        XCTAssertEqual(raw["customLoopIntervalEnabled"] as? Bool, true)
+        XCTAssertEqual(raw["customLoopInterval"] as? TimeInterval, .minutes(20))
+        XCTAssertEqual(raw["suppressPodCommunicationInBackground"] as? Bool, true)
+    }
+
+    func testPodCommunicationIntervalClampedWhenSet() {
+        var settings = PodCommunicationSettings()
+        settings.interval = .minutes(120)
+        XCTAssertEqual(settings.interval, PodCommunicationSettings.maximumInterval)
     }
 
     // MARK: - Glucose display range

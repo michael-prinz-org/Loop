@@ -276,12 +276,12 @@ extension CLKComplicationTemplate {
 
         let glucosePrefix = isClosedLoop == nil ? "" : " "
         let glucoseText = CLKSimpleTextProvider(text: glucosePrefix + glucoseString, shortText: glucoseString, accessibilityLabel: glucoseString)
-        glucoseText.tintColor = glucoseDisplayTier?.complicationColor ?? freshnessColor
+        glucoseText.tintColor = glucoseDisplayTier?.color ?? freshnessColor
         providers.append(glucoseText)
 
         if let trend {
             let trendText = CLKSimpleTextProvider(text: trend.arrows, shortText: trend.arrows, accessibilityLabel: trend.localizedDescription)
-            trendText.tintColor = trend.displayTier.complicationColor
+            trendText.tintColor = trend.displayTier.color
             providers.append(trendText)
         }
 
@@ -319,35 +319,12 @@ extension CLKComplicationTemplate {
 
 }
 
-extension GlucoseDisplayTier {
-    // The system colours, as on the phone (GlucoseDisplayTier.color in LoopUI).
-    private static let inRangeColor = UIColor(Color.green)
-    private static let outOfRangeColor = UIColor(Color.orange)
-    private static let urgentColor = UIColor(Color.red)
-
-    var complicationColor: UIColor {
-        switch self {
-        case .inRange:
-            return Self.inRangeColor
-        case .outOfRange:
-            return Self.outOfRangeColor
-        case .urgent:
-            return Self.urgentColor
-        }
-    }
-
-    /// Slightly translucent so overlapping chart points and lines stay readable.
-    var chartColor: UIColor {
-        complicationColor.withAlphaComponent(0.8)
-    }
-}
-
 private extension InsulinEffectLevel {
     /// nil when nothing should be shown.
     var complicationColor: UIColor? {
         switch self {
-        case .watch: return GlucoseDisplayTier.outOfRange.complicationColor
-        case .attention: return GlucoseDisplayTier.urgent.complicationColor
+        case .watch: return GlucoseDisplayTier.outOfRange.color
+        case .attention: return GlucoseDisplayTier.urgent.color
         case .unknown, .normal: return nil
         }
     }

@@ -83,9 +83,9 @@ struct InsulinEffectDetailView: View {
                         valueRow(NSLocalizedString("Allowed for carbs", comment: "Insulin effect measurement label"), rate(assessment.carbAllowanceRate))
                         valueRow(NSLocalizedString("Above forecast (30 min)", comment: "Insulin effect measurement label"), glucose(assessment.discrepancy), signal: .aboveForecast)
                         valueRow(NSLocalizedString("Change in the last hour", comment: "Insulin effect measurement label"), glucose(assessment.hourChange), signal: .correctionNotWorking)
-                        valueRow(NSLocalizedString("Expected from insulin (1 h)", comment: "Insulin effect measurement label"), glucose(assessment.expectedHourDrop.map { -$0 }), signal: .correctionNotWorking)
-                        valueRow(NSLocalizedString("Active insulin", comment: "Insulin effect measurement label"), assessment.insulinOnBoard.map { String(format: "%.1f IU", locale: .current, $0) } ?? "–")
-                        valueRow(NSLocalizedString("Active carbs", comment: "Insulin effect measurement label"), assessment.carbsOnBoard.map { String(format: "%.0f g", locale: .current, $0) } ?? "–")
+                        valueRow(NSLocalizedString("Expected from insulin (1 h)", comment: "Insulin effect measurement label"), glucose(assessment.expectedHourDrop.map { LoopQuantity(unit: $0.unit, doubleValue: -$0.doubleValue(for: $0.unit)) }), signal: .correctionNotWorking)
+                        valueRow(NSLocalizedString("Active insulin", comment: "Insulin effect measurement label"), assessment.insulinOnBoard.map { String(format: "%.1f IU", locale: .current, $0.doubleValue(for: .internationalUnit)) } ?? "–")
+                        valueRow(NSLocalizedString("Active carbs", comment: "Insulin effect measurement label"), assessment.carbsOnBoard.map { String(format: "%.0f g", locale: .current, $0.doubleValue(for: .gram)) } ?? "–")
                     }
                 }
 
@@ -120,14 +120,14 @@ struct InsulinEffectDetailView: View {
         }
     }
 
-    private func glucose(_ milligramsPerDeciliter: Double?) -> String {
-        guard let value = milligramsPerDeciliter else { return "–" }
-        return displayGlucosePreference.format(LoopQuantity(unit: .milligramsPerDeciliter, doubleValue: value))
+    private func glucose(_ quantity: LoopQuantity?) -> String {
+        guard let quantity else { return "–" }
+        return displayGlucosePreference.format(quantity)
     }
 
-    private func rate(_ milligramsPerDeciliterPerMinute: Double?) -> String {
-        guard let value = milligramsPerDeciliterPerMinute else { return "–" }
-        return InsulinEffectMonitorSettingsView.rateLabel(value, unit: displayGlucosePreference.unit)
+    private func rate(_ rate: LoopQuantity?) -> String {
+        guard let rate else { return "–" }
+        return InsulinEffectMonitorSettingsView.rateLabel(rate, unit: displayGlucosePreference.unit)
     }
 }
 
@@ -153,19 +153,19 @@ struct InsulinEffectMonitorSettingsView: View {
             }
 
             Section(footer: Text(NSLocalizedString("Lower values warn earlier but more often. A level is shown once it holds for two loop cycles in a row. \"Watch\" appears when one check is exceeded, \"Attention\" when they confirm each other or glucose above 180 mg/dL fell by at most a third of what the insulin of the last hour should have done. With more than 5 g of active carbs, at most \"Watch\".", comment: "Footer of the insulin effect monitor thresholds"))) {
-                picker(NSLocalizedString("Sensor rise beyond carbs", comment: "Insulin effect threshold label"), \.riseRateThreshold, options: stride(from: 0.5, through: 5, by: 0.25).map { $0 }) {
-                    Self.rateLabel($0, unit: displayGlucosePreference.unit)
+                picker(NSLocalizedString("Sensor rise beyond carbs", comment: "Insulin effect threshold label"), \.riseRateThreshold, unit: .milligramsPerDeciliterPerMinute, options: stride(from: 0.5, through: 5, by: 0.25).map { $0 }) {
+                    Self.rateLabel(LoopQuantity(unit: .milligramsPerDeciliterPerMinute, doubleValue: $0), unit: displayGlucosePreference.unit)
                 }
-                picker(NSLocalizedString("Unexplained rise", comment: "Insulin effect threshold label"), \.unexplainedRateThreshold, options: stride(from: 0.5, through: 5, by: 0.25).map { $0 }) {
-                    Self.rateLabel($0, unit: displayGlucosePreference.unit)
+                picker(NSLocalizedString("Unexplained rise", comment: "Insulin effect threshold label"), \.unexplainedRateThreshold, unit: .milligramsPerDeciliterPerMinute, options: stride(from: 0.5, through: 5, by: 0.25).map { $0 }) {
+                    Self.rateLabel(LoopQuantity(unit: .milligramsPerDeciliterPerMinute, doubleValue: $0), unit: displayGlucosePreference.unit)
                 }
-                picker(NSLocalizedString("Above forecast", comment: "Insulin effect threshold label"), \.discrepancyThreshold, options: stride(from: 10, through: 100, by: 5).map { $0 }) {
+                picker(NSLocalizedString("Above forecast", comment: "Insulin effect threshold label"), \.discrepancyThreshold, unit: .milligramsPerDeciliter, options: stride(from: 10, through: 100, by: 5).map { $0 }) {
                     displayGlucosePreference.format(LoopQuantity(unit: .milligramsPerDeciliter, doubleValue: $0))
                 }
-                picker(NSLocalizedString("Minimum active insulin", comment: "Insulin effect threshold label"), \.minimumInsulinOnBoard, options: stride(from: 0.5, through: 5, by: 0.5).map { $0 }) {
+                picker(NSLocalizedString("Minimum active insulin", comment: "Insulin effect threshold label"), \.minimumInsulinOnBoard, unit: .internationalUnit, options: stride(from: 0.5, through: 5, by: 0.5).map { $0 }) {
                     String(format: "%.1f IU", locale: .current, $0)
                 }
-                picker(NSLocalizedString("Carbs absorbed within", comment: "Insulin effect threshold label"), \.carbAllowanceMinutes, options: stride(from: 60, through: 360, by: 30).map { $0 }) {
+                picker(NSLocalizedString("Carbs absorbed within", comment: "Insulin effect threshold label"), \.carbAllowanceDuration, unit: .minute, options: stride(from: 60, through: 360, by: 30).map { $0 }) {
                     String(format: NSLocalizedString("%d min", comment: "Duration in minutes (1: number of minutes)"), Int($0))
                 }
                 Button(NSLocalizedString("Reset to Defaults", comment: "Button that resets the insulin effect thresholds")) {
@@ -178,22 +178,24 @@ struct InsulinEffectMonitorSettingsView: View {
         .navigationTitle(NSLocalizedString("Insulin Effect", comment: "Title of the insulin effect screens and status row"))
     }
 
-    private func picker(_ title: String, _ keyPath: WritableKeyPath<InsulinEffectMonitorSettings, Double>, options: [Double], label: @escaping (Double) -> String) -> some View {
+    /// `options` and `label` are in `unit`.
+    private func picker(_ title: String, _ keyPath: WritableKeyPath<InsulinEffectMonitorSettings, LoopQuantity>, unit: LoopUnit, options: [Double], label: @escaping (Double) -> String) -> some View {
         let selection = Binding<Double>(
             get: {
-                let current = store.settings[keyPath: keyPath]
+                let current = store.settings[keyPath: keyPath].doubleValue(for: unit)
                 return options.min { abs($0 - current) < abs($1 - current) } ?? current
             },
-            set: { store.settings[keyPath: keyPath] = $0 }
+            set: { store.settings[keyPath: keyPath] = LoopQuantity(unit: unit, doubleValue: $0) }
         )
         return ExpandableWheelPicker(title: Text(title), selection: selection, options: options, label: label)
     }
 
-    static func rateLabel(_ milligramsPerDeciliterPerMinute: Double, unit: LoopUnit) -> String {
+    /// `rate` in the per-minute form of the display glucose `unit`.
+    static func rateLabel(_ rate: LoopQuantity, unit: LoopUnit) -> String {
         if unit == .millimolesPerLiter {
-            let value = LoopQuantity(unit: .milligramsPerDeciliter, doubleValue: milligramsPerDeciliterPerMinute).doubleValue(for: .millimolesPerLiter)
+            let value = rate.doubleValue(for: .millimolesPerLiterPerMinute)
             return String(format: NSLocalizedString("%.2f mmol/L/min", comment: "Glucose rate in mmol/L per minute (1: value)"), locale: .current, value)
         }
-        return String(format: NSLocalizedString("%.1f mg/dL/min", comment: "Glucose rate in mg/dL per minute (1: value)"), locale: .current, milligramsPerDeciliterPerMinute)
+        return String(format: NSLocalizedString("%.1f mg/dL/min", comment: "Glucose rate in mg/dL per minute (1: value)"), locale: .current, rate.doubleValue(for: .milligramsPerDeciliterPerMinute))
     }
 }

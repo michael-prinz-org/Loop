@@ -118,9 +118,7 @@ class SettingsManager {
 
             // Not part of StoredSettings; see the UserDefaults extension in NSUserDefaults.swift.
             if let defaults = UserDefaults.appGroup {
-                loopSettings.podCommunicationIntervalEnabled = defaults.podCommunicationIntervalEnabled
-                loopSettings.podCommunicationInterval = defaults.podCommunicationInterval
-                loopSettings.suppressPodCommunicationInBackground = defaults.suppressPodCommunicationInBackground
+                loopSettings.podCommunication = defaults.podCommunicationSettings
                 loopSettings.glucoseDisplayRange = defaults.glucoseDisplayRange
             }
 
@@ -166,9 +164,7 @@ class SettingsManager {
         // Must happen before the unchanged-settings early return below: these fields are not part of
         // StoredSettings, so a change to them alone leaves `mergedSettings` identical.
         if let newLoopSettings, let defaults = UserDefaults.appGroup {
-            defaults.podCommunicationIntervalEnabled = newLoopSettings.podCommunicationIntervalEnabled
-            defaults.podCommunicationInterval = newLoopSettings.podCommunicationInterval
-            defaults.suppressPodCommunicationInBackground = newLoopSettings.suppressPodCommunicationInBackground
+            defaults.podCommunicationSettings = newLoopSettings.podCommunication
             defaults.glucoseDisplayRange = newLoopSettings.glucoseDisplayRange
         }
 

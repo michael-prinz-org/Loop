@@ -260,7 +260,7 @@ extension SettingsView {
     @ViewBuilder
     private var podCommunicationIntervalControls: some View {
         describedToggle(
-            isOn: $viewModel.podCommunicationIntervalEnabled,
+            isOn: $viewModel.podCommunication.isIntervalEnabled,
             title: Text("Custom pod communication interval", comment: "The title text for the pod communication interval switch cell"),
             description: NSLocalizedString("Limits how often Loop contacts the pod to once per the interval below, in foreground and background. Increases, automatic boluses and moderate reductions wait until the interval has passed; a suspend and stopping a temp basal above scheduled basal are sent right away. Automatic Bolus applies its partial dose once per interval, so it responds more slowly. Off keeps the standard loop cadence.", comment: "The description text for the pod communication interval switch cell")
         )
@@ -272,10 +272,10 @@ extension SettingsView {
             label: { String(format: NSLocalizedString("%d min", comment: "Pod communication interval value in minutes (1: number of minutes)"), Int($0.rounded())) }
         )
         .padding(.vertical, 3)
-        .disabled(!viewModel.podCommunicationIntervalEnabled)
+        .disabled(!viewModel.podCommunication.isIntervalEnabled)
 
         describedToggle(
-            isOn: $viewModel.suppressPodCommunicationInBackground,
+            isOn: $viewModel.podCommunication.skipsRoutineSyncInBackground,
             title: Text("Skip Background Pod Syncs", comment: "The title text for the disable pod communication switch cell"),
             description: NSLocalizedString("While the app is in the background, skips the routine sync Loop otherwise makes just to keep pod data fresh. Dose changes are never skipped: a suspend or stopping extra insulin is sent right away, other dose changes after the interval. In the foreground freshness syncs continue so the status on screen stays current. With Closed Loop off there are no freshness syncs to skip, so this setting has no effect.", comment: "The description text for the disable pod communication switch cell")
         )
@@ -361,7 +361,7 @@ extension SettingsView {
                 )
                 .accessibilityIdentifier("settingsViewLiveActivity")
             }
-            NavigationLink(destination: DisplaySettingsView()) {
+            NavigationLink(destination: DisplaySettingsView(glucoseDisplayRange: $viewModel.glucoseDisplayRange)) {
                 LargeButton(
                     action: {},
                     includeArrow: false,
@@ -370,7 +370,7 @@ extension SettingsView {
                         .aspectRatio(contentMode: .fit)
                         .frame(width: 30),
                     label: NSLocalizedString("Display", comment: "Display settings button text"),
-                    descriptiveText: NSLocalizedString("Chart scale, time window and now line", comment: "Display settings descriptive text")
+                    descriptiveText: NSLocalizedString("Glucose range, chart scale and now line", comment: "Display settings descriptive text")
                 )
             }
         }
@@ -476,7 +476,7 @@ extension SettingsView {
     }
 
     private var therapySettingsView: some View {
-        TherapySettingsScreen(glucoseDisplayRange: $viewModel.glucoseDisplayRange, makeBridge: {
+        TherapySettingsScreen(makeBridge: {
             StandardTherapySettingsBridge(
                 liveViewModel: TherapySettingsViewModel(
                     therapySettings: viewModel.therapySettings(),
@@ -935,6 +935,7 @@ struct DisplaySettingsView: View {
     @AppStorage(DisplayPreference.nowLine) private var nowLine = false
     @AppStorage(DisplayPreference.fixedGlucoseScale) private var fixedGlucoseScale = false
     @EnvironmentObject private var displayGlucosePreference: DisplayGlucosePreference
+    @Binding var glucoseDisplayRange: GlucoseDisplayRange
 
     private var fixedScaleRange: String {
         let values = GlucoseChart.fixedScaleAxisValues(for: displayGlucosePreference.unit)
@@ -944,6 +945,7 @@ struct DisplaySettingsView: View {
 
     var body: some View {
         List {
+            GlucoseRangeSection(range: $glucoseDisplayRange)
             Section(footer: Text("A vertical line marking the current time on each chart.")) {
                 Toggle("Now Line", isOn: $nowLine)
             }

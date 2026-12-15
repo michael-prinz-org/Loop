@@ -358,9 +358,10 @@ public final class LoopCycle {
 
                 outcome.dosingDecision.updateFrom(input: input, output: output)
 
-                if host.isClosedLoop, host.holdsPump, !enactingAutomaticDose {
-                    os_log("Not adjusting dosing; deferring to the next pod communication interval.", log: log, type: .default)
-                } else if host.isClosedLoop, host.holdsPump {
+                if host.isClosedLoop, host.holdsPump {
+                    // Checked on display-only cycles too, as upstream checks every closed-loop cycle: a pump
+                    // that cannot take automatic doses fails the cycle, so the loop ring and the Loop Failure
+                    // notification report it. The pump manager's cached state needs no pod communication.
                     if deliveryDelegate.basalDeliveryState == .pumpInoperable {
                         throw LoopError.pumpInoperable
                     }
@@ -372,7 +373,11 @@ public final class LoopCycle {
                     if deliveryDelegate.isManualTempBasalRunning {
                         throw LoopError.manualTempBasalRunning
                     }
+                }
 
+                if host.isClosedLoop, host.holdsPump, !enactingAutomaticDose {
+                    os_log("Not adjusting dosing; deferring to the next pod communication interval.", log: log, type: .default)
+                } else if host.isClosedLoop, host.holdsPump {
                     os_log("Enacting: %{public}@", log: log, type: .default, String(describing: recommendationToEnact))
 
                     try await deliveryDelegate.enact(bolus: recommendationToEnact.bolusUnits, tempBasal: basalAdjustment, decisionId: outcome.dosingDecision.id)
@@ -394,10 +399,17 @@ public final class LoopCycle {
             outcome.dosingDecision.appendError(loopError)
         }
 
-        if host.holdsPump, storingDosingDecision {
-            await dosingDecisionStore?.storeDosingDecision(outcome.dosingDecision)
+        if storingDosingDecision {
+            await storeDosingDecision(of: outcome)
         }
         return outcome
+    }
+
+    /// Stores the outcome's decision, as `run` does, for a run made with `storingDosingDecision: false`
+    /// that is kept as the cycle after all.
+    public func storeDosingDecision(of outcome: Outcome, isolation: isolated (any Actor)? = #isolation) async {
+        guard requiredHost.holdsPump else { return }
+        await dosingDecisionStore?.storeDosingDecision(outcome.dosingDecision)
     }
 
     /// The manual bolus recommendation's input: the active preset presumed ending now when asked, or

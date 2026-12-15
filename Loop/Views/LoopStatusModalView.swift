@@ -334,8 +334,8 @@ class LoopStatusModalViewModel {
         guard let settingsManager, let deviceManager else {
             return nil
         }
-        let settings = settingsManager.loopSettings
-        guard settings.podCommunicationIntervalEnabled, deviceManager.pumpManager != nil else {
+        let settings = settingsManager.loopSettings.podCommunication
+        guard settings.isIntervalEnabled, deviceManager.pumpManager != nil else {
             return nil
         }
         let lastPumpData = deviceManager.doseStore.lastAddedPumpData
@@ -349,7 +349,7 @@ class LoopStatusModalViewModel {
         formatter.unitsStyle = .short
 
         let ago = max(0, Date().timeIntervalSince(lastPumpData))
-        let interval = LoopSettings.clampedPodCommunicationInterval(settings.podCommunicationInterval)
+        let interval = settings.interval
         guard let intervalString = formatter.string(from: interval) else {
             return nil
         }

@@ -32,8 +32,12 @@ class LoopControlMock: LoopControl {
     /// One entry per cycle: whether it was allowed to enact a dose.
     var loops: [Bool] = []
 
-    func loop(enactingAutomaticDose: Bool) async {
+    func loop(enactingAutomaticDose: Bool, podCommunicationFailed: Bool) async {
         loops.append(enactingAutomaticDose)
+    }
+
+    func loopDisplayOnlyReusingUrgencyPass(podCommunicationFailed: Bool) async {
+        loops.append(false)
     }
 
     func automaticDoseUrgency() async -> AutomaticDoseUrgency {

@@ -26,14 +26,20 @@ protocol LoopControl {
     func cancelActiveTempBasal(for reason: CancelActiveTempBasalReason) async throws
     /// With `enactingAutomaticDose` false the cycle is display-only: it neither sends a dose nor fails on
     /// old pump data (pod communication throttling, ADR 0001).
-    func loop(enactingAutomaticDose: Bool) async
+    ///
+    /// With `podCommunicationFailed` true a cycle that enacts no dose is no loop completion, so the loop
+    /// ring ages and the Loop Failure notification fires while the pod is unreachable.
+    func loop(enactingAutomaticDose: Bool, podCommunicationFailed: Bool) async
+    /// The display-only cycle when no pod communication followed `automaticDoseUrgency()`: reuses that
+    /// pass instead of computing the same cycle again. `podCommunicationFailed` as for `loop`.
+    func loopDisplayOnlyReusingUrgencyPass(podCommunicationFailed: Bool) async
     /// How urgently the current recommendation has to reach the pump; contacts no pump.
     func automaticDoseUrgency() async -> AutomaticDoseUrgency
 }
 
 extension LoopControl {
     func loop() async {
-        await loop(enactingAutomaticDose: true)
+        await loop(enactingAutomaticDose: true, podCommunicationFailed: false)
     }
 }
 
@@ -89,6 +95,17 @@ final class DeviceDataManager {
     /// reconciliation, so the pod communication interval elapses reliably and a dose that can wait is not
     /// perpetually deferred. Starts from the last pump data so an app restart does not force a contact.
     private lazy var lastThrottledPodCommunication: Date = doseStore.lastAddedPumpData
+
+    /// Whether the most recent pod communication of the loop flow or a device refresh failed to produce
+    /// fresh pump data. Cleared by the next successful one.
+    private var lastPodCommunicationFailed = false
+
+    /// In closed loop, a failed pod communication keeps cycles that enact no dose from counting as loop
+    /// completions until a pod communication succeeds (ADR 0001). Open loop never contacts the pod on its
+    /// own, so there nothing would clear it.
+    private var podCommunicationFailing: Bool {
+        automaticDosingEnabled && lastPodCommunicationFailed
+    }
 
     /// Tracks whether the one-time immediate loop has already fired for the current closed-loop activation.
     private var closedLoopImmediateLoopTriggered = false
@@ -481,7 +498,7 @@ final class DeviceDataManager {
     /// 1. A tolerant compute pass classifies the recommended automatic dose (closed loop only).
     /// 2. An urgent dose (suspend, stopping a high temp) is synced and enacted immediately.
     /// 3. A dose that can wait is synced and enacted once the interval has elapsed.
-    /// 4. Otherwise pump data is refreshed for freshness in closed loop once the interval has elapsed,
+    /// 4. Otherwise a routine sync refreshes pump data in closed loop once the interval has elapsed,
     ///    unless "Skip Background Pod Syncs" applies.
     /// 5. When none applies the pod is left alone and the loop runs for display only.
     ///
@@ -498,13 +515,13 @@ final class DeviceDataManager {
         if forcePumpSync {
             guard let pumpManager = pumpManager else {
                 // Run loop, even if pump is missing, to ensure stored dosing decision
-                await loopControl.loop(enactingAutomaticDose: true)
+                await loopControl.loop(enactingAutomaticDose: true, podCommunicationFailed: podCommunicationFailing)
                 return
             }
             log.default("Forcing pump sync; pump data is %{public}.0f s old", Date().timeIntervalSince(doseStore.lastAddedPumpData))
             let lastSync = await pumpManager.ensureCurrentPumpData()
             recordPodCommunication(lastSync: lastSync)
-            await loopControl.loop(enactingAutomaticDose: true)
+            await loopControl.loop(enactingAutomaticDose: true, podCommunicationFailed: podCommunicationFailing)
             return
         }
 
@@ -523,23 +540,23 @@ final class DeviceDataManager {
     /// Performs the pod communication decided by `checkPumpDataAndLoop` and runs the loop for this cycle.
     private func completeLoopCycle(urgency: AutomaticDoseUrgency) async {
         let intervalElapsed = isPodCommunicationIntervalElapsed
-        let backgroundSuppressed = isAppInBackground && settingsManager.loopSettings.suppressPodCommunicationInBackground
+        let skipsRoutineSync = isAppInBackground && settingsManager.loopSettings.podCommunication.skipsRoutineSyncInBackground
 
         if let pumpManager = pumpManager, urgency == .urgent || (urgency == .canWait && intervalElapsed) {
             log.default("Automatic dose required (%{public}@); syncing pump data then enacting. Pump data is %{public}.0f s old", String(describing: urgency), Date().timeIntervalSince(doseStore.lastAddedPumpData))
             let lastSync = await pumpManager.ensureCurrentPumpData()
             recordPodCommunication(lastSync: lastSync)
-            await loopControl.loop(enactingAutomaticDose: true)
+            await loopControl.loop(enactingAutomaticDose: true, podCommunicationFailed: podCommunicationFailing)
             return
         }
 
         // Routine sync: only useful to prime a future automatic dose, so skip it entirely in open loop.
         // `ensureCurrentPumpData` is a no-op when pump data is already fresh.
-        if automaticDosingEnabled, intervalElapsed, !backgroundSuppressed, let pumpManager = pumpManager, pumpManager.isOnboarded {
-            log.default("Refreshing pump data for freshness; pump data is %{public}.0f s old", Date().timeIntervalSince(doseStore.lastAddedPumpData))
+        if automaticDosingEnabled, intervalElapsed, !skipsRoutineSync, let pumpManager = pumpManager, pumpManager.isOnboarded {
+            log.default("Routine sync; pump data is %{public}.0f s old", Date().timeIntervalSince(doseStore.lastAddedPumpData))
             let lastSync = await pumpManager.ensureCurrentPumpData()
             recordPodCommunication(lastSync: lastSync)
-            await loopControl.loop(enactingAutomaticDose: false)
+            await loopControl.loop(enactingAutomaticDose: false, podCommunicationFailed: podCommunicationFailing)
             return
         }
 
@@ -548,16 +565,19 @@ final class DeviceDataManager {
         } else {
             log.default("No pump communication warranted this cycle; running loop for display only")
         }
-        await loopControl.loop(enactingAutomaticDose: false)
+        await loopControl.loopDisplayOnlyReusingUrgencyPass(podCommunicationFailed: podCommunicationFailing)
     }
 
     /// Advances the pod communication clock only when pump data is fresh after the contact, so a failed
-    /// contact is retried on the next cycle instead of consuming the interval.
+    /// contact is retried on the next cycle instead of consuming the interval. A failed contact also stops
+    /// display-only cycles from counting as loop completions until a contact succeeds.
     private func recordPodCommunication(lastSync: Date?) {
         guard let lastSync, Date().timeIntervalSince(lastSync) <= LoopCoreConstants.inputDataRecencyInterval else {
             log.default("Pod communication did not produce fresh pump data; retrying next cycle")
+            lastPodCommunicationFailed = true
             return
         }
+        lastPodCommunicationFailed = false
         lastThrottledPodCommunication = Date()
     }
 
@@ -566,17 +586,17 @@ final class DeviceDataManager {
     private var loopTriggerInterval: TimeInterval { .minutes(4.2) }
 
     /// The pod communication interval reduced by a small buffer so a sync reliably happens on the cycle
-    /// at/after the target interval. Only meaningful when `podCommunicationIntervalEnabled` is `true`.
-    private func podCommunicationInterval(for settings: LoopSettings) -> TimeInterval {
-        LoopSettings.clampedPodCommunicationInterval(settings.podCommunicationInterval) - .minutes(1)
+    /// at/after the target interval. Only meaningful when `isIntervalEnabled` is `true`.
+    private func podCommunicationInterval(for settings: PodCommunicationSettings) -> TimeInterval {
+        settings.interval - .minutes(1)
     }
 
     /// Whether enough time has elapsed since the last successful pod communication to permit another one
     /// that is not urgent. With the interval disabled the loop cadence is the only limit, so this is always
     /// `true`.
     private var isPodCommunicationIntervalElapsed: Bool {
-        let settings = settingsManager.loopSettings
-        guard settings.podCommunicationIntervalEnabled else {
+        let settings = settingsManager.loopSettings.podCommunication
+        guard settings.isIntervalEnabled else {
             return true
         }
         return Date().timeIntervalSince(lastThrottledPodCommunication) >= podCommunicationInterval(for: settings)

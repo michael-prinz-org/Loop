@@ -1,5 +1,5 @@
 //
-//  GlucoseRangeCard.swift
+//  GlucoseRangeSection.swift
 //  Loop
 //
 //  Copyright © 2026 LoopKit Authors. All rights reserved.
@@ -56,25 +56,21 @@ struct ExpandableWheelPicker<Value: Hashable>: View {
     }
 }
 
-/// Glucose display thresholds, shown as a card at the end of Therapy Settings.
-struct GlucoseRangeCard: View {
+/// Glucose display thresholds, a section of Settings › Display.
+struct GlucoseRangeSection: View {
     @EnvironmentObject private var displayGlucosePreference: DisplayGlucosePreference
 
     @Binding var range: GlucoseDisplayRange
 
     var body: some View {
         let bounds = LoopSettings.glucoseDisplayRangeBounds
-        return VStack(alignment: .leading, spacing: 10) {
-            Text(NSLocalizedString("Glucose Range", comment: "Title text for the glucose range editor"))
-                .font(.headline)
-            DescriptiveText(label: NSLocalizedString("These thresholds colour glucose values in every glucose chart, the current glucose, the Live Activity and on the Apple Watch. They do not change dosing.", comment: "Descriptive text for general glucose range"))
-            Divider()
+        return Section(
+            header: Text(NSLocalizedString("Glucose Range", comment: "Title text for the glucose range editor")),
+            footer: Text(NSLocalizedString("These thresholds colour glucose values in every glucose chart, the current glucose, the Live Activity and on the Apple Watch. They do not change dosing.", comment: "Descriptive text for general glucose range"))
+        ) {
             row(NSLocalizedString("Urgent Low", comment: "Glucose display range threshold label"), keyPath: \.urgentLow, from: bounds.lowerBound, through: range.low - step)
-            Divider()
             row(NSLocalizedString("Low", comment: "Glucose display range threshold label"), keyPath: \.low, from: range.urgentLow + step, through: range.high - step)
-            Divider()
             row(NSLocalizedString("High", comment: "Glucose display range threshold label"), keyPath: \.high, from: range.low + step, through: range.urgentHigh - step)
-            Divider()
             row(NSLocalizedString("Urgent High", comment: "Glucose display range threshold label"), keyPath: \.urgentHigh, from: range.high + step, through: bounds.upperBound)
         }
     }

@@ -22,13 +22,6 @@ extension UserDefaults {
         case LastMissedMealNotification = "com.loopkit.Loop.lastMissedMealNotification"
         case userRequestedLoopReset = "com.loopkit.Loop.userRequestedLoopReset"
         case liveActivity = "com.loopkit.Loop.liveActivity"
-        case podCommunicationIntervalEnabled = "com.loopkit.Loop.customLoopIntervalEnabled"
-        case podCommunicationInterval = "com.loopkit.Loop.customLoopInterval"
-        case suppressPodCommunicationInBackground = "com.loopkit.Loop.suppressPodCommunicationInBackground"
-        case glucoseUrgentLow = "com.loopkit.Loop.glucoseUrgentLow"
-        case glucoseLow = "com.loopkit.Loop.glucoseLow"
-        case glucoseHigh = "com.loopkit.Loop.glucoseHigh"
-        case glucoseUrgentHigh = "com.loopkit.Loop.glucoseUrgentHigh"
         case defaultEnvironment = "org.tidepool.TidepoolKit.DefaultEnvironment"
     }
 
@@ -208,51 +201,28 @@ extension UserDefaults {
 // `StoredSettings` lives in LoopKit and cannot be extended here, so these fork-specific settings are
 // persisted in the app group instead. They are read back in `SettingsManager.loopSettings`.
 extension UserDefaults {
-    public var podCommunicationIntervalEnabled: Bool {
+    /// The fork's settings are stored under this prefix plus the setting's stored key.
+    private static let forkSettingsKeyPrefix = "com.loopkit.Loop."
+
+    public var podCommunicationSettings: PodCommunicationSettings {
         get {
-            bool(forKey: Key.podCommunicationIntervalEnabled.rawValue)
+            PodCommunicationSettings(storedValue: { object(forKey: UserDefaults.forkSettingsKeyPrefix + $0.rawValue) })
         }
         set {
-            set(newValue, forKey: Key.podCommunicationIntervalEnabled.rawValue)
-        }
-    }
-
-    public var podCommunicationInterval: TimeInterval {
-        get {
-            guard let interval = object(forKey: Key.podCommunicationInterval.rawValue) as? TimeInterval else {
-                return LoopSettings.defaultPodCommunicationInterval
+            for key in PodCommunicationSettings.StoredKey.allCases {
+                set(newValue.storedValue(for: key), forKey: UserDefaults.forkSettingsKeyPrefix + key.rawValue)
             }
-            return LoopSettings.clampedPodCommunicationInterval(interval)
-        }
-        set {
-            set(LoopSettings.clampedPodCommunicationInterval(newValue), forKey: Key.podCommunicationInterval.rawValue)
-        }
-    }
-
-    public var suppressPodCommunicationInBackground: Bool {
-        get {
-            bool(forKey: Key.suppressPodCommunicationInBackground.rawValue)
-        }
-        set {
-            set(newValue, forKey: Key.suppressPodCommunicationInBackground.rawValue)
         }
     }
 
     public var glucoseDisplayRange: GlucoseDisplayRange {
         get {
-            let defaultRange = GlucoseDisplayRange()
-            return GlucoseDisplayRange(
-                urgentLow: object(forKey: Key.glucoseUrgentLow.rawValue) as? Double ?? defaultRange.urgentLow,
-                low: object(forKey: Key.glucoseLow.rawValue) as? Double ?? defaultRange.low,
-                high: object(forKey: Key.glucoseHigh.rawValue) as? Double ?? defaultRange.high,
-                urgentHigh: object(forKey: Key.glucoseUrgentHigh.rawValue) as? Double ?? defaultRange.urgentHigh
-            )
+            GlucoseDisplayRange(storedValue: { object(forKey: UserDefaults.forkSettingsKeyPrefix + $0.rawValue) as? Double })
         }
         set {
-            set(newValue.urgentLow, forKey: Key.glucoseUrgentLow.rawValue)
-            set(newValue.low, forKey: Key.glucoseLow.rawValue)
-            set(newValue.high, forKey: Key.glucoseHigh.rawValue)
-            set(newValue.urgentHigh, forKey: Key.glucoseUrgentHigh.rawValue)
+            for key in GlucoseDisplayRange.StoredKey.allCases {
+                set(newValue.storedValue(for: key), forKey: UserDefaults.forkSettingsKeyPrefix + key.rawValue)
+            }
         }
     }
 }

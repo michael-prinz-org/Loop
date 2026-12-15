@@ -15,10 +15,8 @@ import SwiftUI
 struct TherapySettingsScreen: View {
     @EnvironmentObject private var displayGlucosePreference: DisplayGlucosePreference
     @StateObject private var bridge: StandardTherapySettingsBridge
-    @Binding var glucoseDisplayRange: GlucoseDisplayRange
 
-    init(glucoseDisplayRange: Binding<GlucoseDisplayRange>, makeBridge: @escaping () -> StandardTherapySettingsBridge) {
-        _glucoseDisplayRange = glucoseDisplayRange
+    init(makeBridge: @escaping () -> StandardTherapySettingsBridge) {
         _bridge = StateObject(wrappedValue: makeBridge())
     }
 
@@ -26,8 +24,7 @@ struct TherapySettingsScreen: View {
         TherapySettingsView(
             mode: .settings,
             viewModel: bridge.displayViewModel,
-            headerContent: AnyView(activeProfileHeader),
-            additionalContent: AnyView(GlucoseRangeCard(range: $glucoseDisplayRange).environmentObject(displayGlucosePreference))
+            headerContent: AnyView(activeProfileHeader)
         )
         .onAppear {
             bridge.reload()

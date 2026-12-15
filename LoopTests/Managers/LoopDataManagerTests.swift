@@ -493,6 +493,67 @@ class LoopDataManagerTests: XCTestCase {
         }
     }
 
+    /// A display-only cycle after a failed pod communication is no loop completion, so the loop ring ages and
+    /// the Loop Failure notification fires while the pod is unreachable (ADR 0001).
+    func testDisplayOnlyCycleAfterFailedPodCommunicationIsNoLoopCompletion() async {
+        let lastLoopCompleted = now
+        TestingDate.setFixedTestingDate(d(.minutes(20)))
+        doseStore.lastAddedPumpData = d(.minutes(-20))
+        glucoseStore.storedGlucose = [
+            StoredGlucoseSample(startDate: d(.minutes(-1)), quantity: .glucose(value: 120)),
+        ]
+
+        await loopDataManager.loop(enactingAutomaticDose: false, podCommunicationFailed: true)
+
+        XCTAssertEqual(loopDataManager.lastLoopCompleted, lastLoopCompleted)
+        XCTAssertNil(deliveryDelegate.lastEnact.bolus)
+        XCTAssertNil(deliveryDelegate.lastEnact.tempBasal)
+
+        await loopDataManager.loop(enactingAutomaticDose: false, podCommunicationFailed: false)
+
+        XCTAssertEqual(loopDataManager.lastLoopCompleted, now)
+    }
+
+    /// A suspended pump fails display-only cycles too, as upstream fails every closed-loop cycle, so the loop
+    /// ring ages and the Loop Failure notification fires; the urgency pass then asks for no pod communication.
+    func testDisplayOnlyCycleWithSuspendedPumpIsNoLoopCompletion() async {
+        let lastLoopCompleted = now
+        TestingDate.setFixedTestingDate(d(.minutes(20)))
+        glucoseStore.storedGlucose = [
+            StoredGlucoseSample(startDate: d(.minutes(-1)), quantity: .glucose(value: 250)),
+        ]
+        doseStore.lastAddedPumpData = d(.minutes(-1))
+        deliveryDelegate.isSuspended = true
+
+        let urgency = await loopDataManager.automaticDoseUrgency()
+        await loopDataManager.loopDisplayOnlyReusingUrgencyPass(podCommunicationFailed: false)
+
+        XCTAssertEqual(urgency, .noDose)
+        XCTAssertEqual(loopDataManager.lastLoopCompleted, lastLoopCompleted)
+        XCTAssertNil(deliveryDelegate.lastEnact.bolus)
+        XCTAssertNil(deliveryDelegate.lastEnact.tempBasal)
+    }
+
+    /// The reused urgency pass follows the same rule as a new display-only cycle.
+    func testReusedUrgencyPassAfterFailedPodCommunicationIsNoLoopCompletion() async {
+        let lastLoopCompleted = now
+        TestingDate.setFixedTestingDate(d(.minutes(20)))
+        doseStore.lastAddedPumpData = d(.minutes(-20))
+        glucoseStore.storedGlucose = [
+            StoredGlucoseSample(startDate: d(.minutes(-1)), quantity: .glucose(value: 120)),
+        ]
+
+        _ = await loopDataManager.automaticDoseUrgency()
+        await loopDataManager.loopDisplayOnlyReusingUrgencyPass(podCommunicationFailed: true)
+
+        XCTAssertEqual(loopDataManager.lastLoopCompleted, lastLoopCompleted)
+
+        _ = await loopDataManager.automaticDoseUrgency()
+        await loopDataManager.loopDisplayOnlyReusingUrgencyPass(podCommunicationFailed: false)
+
+        XCTAssertEqual(loopDataManager.lastLoopCompleted, now)
+    }
+
     func testOngoingTempBasalIsSufficient() async {
         // LoopDataManager should trim future temp basals when running the algorithm.
         // and should not include effects from future delivery of the temp basal in its prediction.

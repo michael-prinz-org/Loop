@@ -91,6 +91,9 @@ final class LoopDataManager: ObservableObject {
                                             dosingDecisionStore: dosingDecisionStore, settingsProvider: settingsProvider,
                                             host: self, now: { TestingDate.currentTestingDate() })
 
+    /// The last `automaticDoseUrgency()` pass, until a loop uses or replaces it.
+    private var urgencyPass: (outcome: LoopCycle.Outcome, baseTime: Date)?
+
     // References to registered notification center observers
     private var notificationObservers: [Any] = []
     private var overrideIntentObserver: NSKeyValueObservation? = nil
@@ -441,18 +444,44 @@ final class LoopDataManager: ObservableObject {
     /// - Parameter enactingAutomaticDose: When `false`, the cycle only updates predictions and
     ///   recommendations; the recommended dose is not sent to the pump. `DeviceDataManager` uses this to
     ///   keep pod communication within the pod communication interval (ADR 0001).
-    func loop(enactingAutomaticDose: Bool) async {
+    /// - Parameter podCommunicationFailed: When `true`, the cycle counts as a loop completion only if it
+    ///   enacts a dose, so the loop ring ages while the pod is unreachable.
+    func loop(enactingAutomaticDose: Bool, podCommunicationFailed: Bool) async {
+        urgencyPass = nil
         let loopBaseTime = now
 
         logger.debug("Running Loop at %{public}@", String(describing: loopBaseTime))
         NotificationCenter.default.post(name: .LoopRunning, object: self)
 
         let outcome = await cycle.run(at: loopBaseTime, enactingAutomaticDose: enactingAutomaticDose)
+        await finishLoop(outcome, baseTime: loopBaseTime, podCommunicationFailed: podCommunicationFailed)
+    }
 
+    /// The display-only cycle of this loop when no pod communication followed `automaticDoseUrgency()`:
+    /// its pass already ran on the same data, so it is stored instead of computed a second time. Falls
+    /// back to a new display-only cycle when there is no recent pass.
+    func loopDisplayOnlyReusingUrgencyPass(podCommunicationFailed: Bool) async {
+        guard let pass = urgencyPass, now.timeIntervalSince(pass.baseTime) <= Self.urgencyPassReuseInterval else {
+            await loop(enactingAutomaticDose: false, podCommunicationFailed: podCommunicationFailed)
+            return
+        }
+        urgencyPass = nil
+
+        logger.debug("Running Loop at %{public}@ from the urgency pass", String(describing: pass.baseTime))
+        NotificationCenter.default.post(name: .LoopRunning, object: self)
+
+        await cycle.storeDosingDecision(of: pass.outcome)
+        await finishLoop(pass.outcome, baseTime: pass.baseTime, podCommunicationFailed: podCommunicationFailed)
+    }
+
+    private func finishLoop(_ outcome: LoopCycle.Outcome, baseTime loopBaseTime: Date, podCommunicationFailed: Bool) async {
         // A loop completion is any cycle that ended without error, display-only cycles included: the loop
         // ring shows the last loop completion, not the last pod communication. A dose that fails to reach
-        // the pod is an error and still ages the ring.
-        if outcome.error == nil {
+        // the pod is an error and still ages the ring, and so does a failed pod communication: until a pod
+        // communication succeeds, only a cycle that enacts a dose counts (ADR 0001).
+        if outcome.error == nil, podCommunicationFailed, !outcome.enacted {
+            logger.default("loop() completed without enacting a dose; no loop completion while pod communication fails.")
+        } else if outcome.error == nil {
             logger.default(outcome.enacted ? "loop() completed successfully." : "loop() completed without enacting a dose.")
             lastLoopCompleted = now
             let duration = lastLoopCompleted!.timeIntervalSince(loopBaseTime)
@@ -480,29 +509,29 @@ final class LoopDataManager: ObservableObject {
     /// Pump data age is not enforced, so a recommendation is produced even when pump data is old (as
     /// happens during a long pod communication interval). The caller decides whether contacting the pump
     /// is warranted; the real cycle that follows fetches its input again and enforces pump data age
-    /// before any dose is enacted.
+    /// before any dose is enacted. When no pod communication follows, the pass itself becomes this loop's
+    /// display-only cycle (`loopDisplayOnlyReusingUrgencyPass(podCommunicationFailed:)`).
     func automaticDoseUrgency() async -> AutomaticDoseUrgency {
         let date = now
         let outcome = await cycle.run(at: date, enactingAutomaticDose: false, storingDosingDecision: false)
+        urgencyPass = (outcome, date)
         guard outcome.error == nil,
               outcome.recommendation != nil,
-              let scheduledBasalRate = settings.basalRateSchedule?.value(at: date) else {
+              let scheduledBasalRate = scheduledBasalRate(at: date) else {
             return .noDose
-        }
-        let runningTempBasal: DoseEntry?
-        if case .some(.tempBasal(let dose)) = deliveryDelegate?.basalDeliveryState {
-            runningTempBasal = dose
-        } else {
-            runningTempBasal = nil
         }
         return AutomaticDoseUrgency(
             basalAdjustment: outcome.basalAdjustment,
             bolusUnits: outcome.recommendation?.bolusUnits,
-            runningTempBasal: runningTempBasal,
+            runningTempBasal: deliveryDelegate?.basalDeliveryState?.currentTempBasal,
             scheduledBasalRate: scheduledBasalRate,
             at: date
         )
     }
+
+    /// How old the urgency pass may be to stand in for the display-only cycle. The pass and the cycle run
+    /// back to back with no pod communication between them, so this only guards against a stale pass.
+    private static let urgencyPassReuseInterval: TimeInterval = .minutes(1)
 
     /// Called by ExtensionDataManager after the data shown in the widgets has changed.
     func extensionContextDidChange() {

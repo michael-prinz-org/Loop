@@ -91,10 +91,21 @@ final class ExtensionDataManager {
     private static let publishQuietPeriod: TimeInterval = 5
     private static let publishMaximumDelay: TimeInterval = 60
 
-    private var pendingContext: (context: StatusExtensionContext, displayedValues: NSDictionary)?
+    /// What widgets and the Live Activity show, compared to skip refreshes that would change nothing.
+    struct DisplayedValues: Equatable {
+        /// The context without its creation time, which changes every cycle without changing what is shown.
+        let context: NSDictionary
+        /// The widgets read glucose and the Live Activity IOB from the stores, not from the context.
+        let latestGlucoseDate: Date?
+        let latestGlucoseMgdl: Double?
+        /// Rounded to what is shown.
+        let insulinOnBoard: Double?
+    }
+
+    private var pendingContext: (context: StatusExtensionContext, displayedValues: DisplayedValues)?
     private var pendingSince: Date?
     private var publishTask: Task<Void, Never>?
-    private var publishedDisplayedValues: NSDictionary?
+    private var publishedDisplayedValues: DisplayedValues?
 
     private func update() {
         Task { @MainActor in
@@ -108,7 +119,7 @@ final class ExtensionDataManager {
         }
     }
     
-    private func schedulePublish(_ context: StatusExtensionContext, displayedValues: NSDictionary) {
+    private func schedulePublish(_ context: StatusExtensionContext, displayedValues: DisplayedValues) {
         let now = Date()
         let since = pendingSince ?? now
         pendingContext = (context, displayedValues)
@@ -144,7 +155,7 @@ final class ExtensionDataManager {
         return info
     }
 
-    private func createStatusContext(glucoseUnit: LoopUnit) async -> (context: StatusExtensionContext, displayedValues: NSDictionary)? {
+    private func createStatusContext(glucoseUnit: LoopUnit) async -> (context: StatusExtensionContext, displayedValues: DisplayedValues)? {
 
         let basalDeliveryState = deviceManager.pumpManager?.status.basalDeliveryState
 
@@ -230,13 +241,17 @@ final class ExtensionDataManager {
 
         context.carbsOnBoard = state.activeCarbs?.value
 
-        // The widgets read glucose and the Live Activity IOB from the stores, not from the context.
-        var displayedValues = context.rawValue
-        displayedValues["createdAt"] = nil
-        displayedValues["latestGlucose"] = loopDataManager.latestGlucose.map { [$0.startDate, $0.quantity.doubleValue(for: .milligramsPerDeciliter)] as [Any] }
-        displayedValues["insulinOnBoard"] = state.activeInsulin.map { ($0.value * 10).rounded() / 10 }
+        var shownContext = context
+        shownContext.createdAt = nil
+        let latestGlucose = loopDataManager.latestGlucose
+        let displayedValues = DisplayedValues(
+            context: NSDictionary(dictionary: shownContext.rawValue),
+            latestGlucoseDate: latestGlucose?.startDate,
+            latestGlucoseMgdl: latestGlucose?.quantity.doubleValue(for: .milligramsPerDeciliter),
+            insulinOnBoard: state.activeInsulin.map { ($0.value * 10).rounded() / 10 }
+        )
 
-        return (context, NSDictionary(dictionary: displayedValues))
+        return (context, displayedValues)
     }
 }
 

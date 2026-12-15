@@ -11,40 +11,90 @@ import LoopAlgorithm
 import LoopCore
 import LoopKit
 
-struct InsulinEffectMonitorSettings: Codable, Equatable {
+struct InsulinEffectMonitorSettings: Equatable {
     var isEnabled = true
-    /// mg/dL/min the sensor may rise beyond what the carbs on board allow
-    var riseRateThreshold = 1.5
-    /// IU
-    var minimumInsulinOnBoard = 1.0
-    /// mg/dL/min of insulin counteraction beyond what the carbs on board allow
-    var unexplainedRateThreshold = 2.0
-    /// mg/dL above Loop's forecast within 30 min
-    var discrepancyThreshold = 30.0
-    /// Carbs on board are allowed to raise glucose as if all were absorbed within this many minutes.
-    var carbAllowanceMinutes = 180.0
+    /// How fast the sensor may rise beyond what the carbs on board allow.
+    var riseRateThreshold = LoopQuantity(unit: .milligramsPerDeciliterPerMinute, doubleValue: 1.5)
+    var minimumInsulinOnBoard = LoopQuantity(unit: .internationalUnit, doubleValue: 1)
+    /// Insulin counteraction beyond what the carbs on board allow.
+    var unexplainedRateThreshold = LoopQuantity(unit: .milligramsPerDeciliterPerMinute, doubleValue: 2)
+    /// How far above Loop's forecast within 30 min.
+    var discrepancyThreshold = LoopQuantity(unit: .milligramsPerDeciliter, doubleValue: 30)
+    /// Carbs on board are allowed to raise glucose as if all were absorbed within this time.
+    var carbAllowanceDuration = LoopQuantity(unit: .minute, doubleValue: 180)
+}
+
+/// Stored as plain numbers in fixed units, under the keys of earlier versions, so saved settings carry over.
+extension InsulinEffectMonitorSettings: Codable {
+    private enum CodingKeys: String, CodingKey {
+        case isEnabled
+        case riseRateThreshold
+        case minimumInsulinOnBoard
+        case unexplainedRateThreshold
+        case discrepancyThreshold
+        case carbAllowanceDuration = "carbAllowanceMinutes"
+    }
+
+    private static let storedUnits: [CodingKeys: LoopUnit] = [
+        .riseRateThreshold: .milligramsPerDeciliterPerMinute,
+        .minimumInsulinOnBoard: .internationalUnit,
+        .unexplainedRateThreshold: .milligramsPerDeciliterPerMinute,
+        .discrepancyThreshold: .milligramsPerDeciliter,
+        .carbAllowanceDuration: .minute,
+    ]
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let defaults = InsulinEffectMonitorSettings()
+        func quantity(_ key: CodingKeys, _ defaultValue: LoopQuantity) throws -> LoopQuantity {
+            guard let value = try container.decodeIfPresent(Double.self, forKey: key), let unit = Self.storedUnits[key] else {
+                return defaultValue
+            }
+            return LoopQuantity(unit: unit, doubleValue: value)
+        }
+        self.init(
+            isEnabled: try container.decodeIfPresent(Bool.self, forKey: .isEnabled) ?? defaults.isEnabled,
+            riseRateThreshold: try quantity(.riseRateThreshold, defaults.riseRateThreshold),
+            minimumInsulinOnBoard: try quantity(.minimumInsulinOnBoard, defaults.minimumInsulinOnBoard),
+            unexplainedRateThreshold: try quantity(.unexplainedRateThreshold, defaults.unexplainedRateThreshold),
+            discrepancyThreshold: try quantity(.discrepancyThreshold, defaults.discrepancyThreshold),
+            carbAllowanceDuration: try quantity(.carbAllowanceDuration, defaults.carbAllowanceDuration)
+        )
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        func encode(_ quantity: LoopQuantity, _ key: CodingKeys) throws {
+            guard let unit = Self.storedUnits[key] else { return }
+            try container.encode(quantity.doubleValue(for: unit), forKey: key)
+        }
+        try container.encode(isEnabled, forKey: .isEnabled)
+        try encode(riseRateThreshold, .riseRateThreshold)
+        try encode(minimumInsulinOnBoard, .minimumInsulinOnBoard)
+        try encode(unexplainedRateThreshold, .unexplainedRateThreshold)
+        try encode(discrepancyThreshold, .discrepancyThreshold)
+        try encode(carbAllowanceDuration, .carbAllowanceDuration)
+    }
 }
 
 struct InsulinEffectMonitorInput {
     struct Reading {
         let date: Date
-        /// mg/dL
-        let glucose: Double
-        /// mg/dL/min, as reported by the sensor
-        let trendRate: Double?
+        let glucose: LoopQuantity
+        /// As reported by the sensor
+        let trendRate: LoopQuantity?
     }
 
     struct Rate {
         let start: Date
         let end: Date
-        /// mg/dL/min
-        let rate: Double
+        /// A glucose rate, e.g. mg/dL/min
+        let rate: LoopQuantity
     }
 
     struct Change {
         let end: Date
-        /// mg/dL
-        let change: Double
+        let change: LoopQuantity
     }
 
     var now: Date
@@ -52,14 +102,12 @@ struct InsulinEffectMonitorInput {
     var readings: [Reading]
     var counteraction: [Rate]
     var discrepancies: [Change]
-    /// U
-    var insulinOnBoard: Double?
-    /// g
-    var carbsOnBoard: Double?
-    /// mg/dL/U
-    var insulinSensitivity: Double?
+    var insulinOnBoard: LoopQuantity?
+    var carbsOnBoard: LoopQuantity?
+    /// A glucose change per insulin unit, e.g. mg/dL/U
+    var insulinSensitivity: LoopQuantity?
     /// g/U
-    var carbRatio: Double?
+    var carbRatio: LoopQuantity?
 }
 
 struct InsulinEffectAssessment: Equatable {
@@ -76,23 +124,16 @@ struct InsulinEffectAssessment: Equatable {
     var signalLevel: InsulinEffectLevel
     var signals: Set<Signal> = []
     var date: Date
-    /// mg/dL
-    var glucose: Double?
-    /// mg/dL/min
-    var riseRate: Double?
-    /// mg/dL/min
-    var counteractionRate: Double?
-    /// mg/dL/min
-    var carbAllowanceRate: Double?
-    /// mg/dL
-    var discrepancy: Double?
-    /// mg/dL
-    var hourChange: Double?
-    /// mg/dL the insulin of the last hour should have lowered glucose by
-    var expectedHourDrop: Double?
-    /// IU
-    var insulinOnBoard: Double?
-    var carbsOnBoard: Double?
+    var glucose: LoopQuantity?
+    var riseRate: LoopQuantity?
+    var counteractionRate: LoopQuantity?
+    var carbAllowanceRate: LoopQuantity?
+    var discrepancy: LoopQuantity?
+    var hourChange: LoopQuantity?
+    /// How far the insulin of the last hour should have lowered glucose
+    var expectedHourDrop: LoopQuantity?
+    var insulinOnBoard: LoopQuantity?
+    var carbsOnBoard: LoopQuantity?
 
     static func unknown(at date: Date) -> InsulinEffectAssessment {
         InsulinEffectAssessment(level: .unknown, signalLevel: .unknown, date: date)
@@ -103,17 +144,23 @@ enum InsulinEffectMonitor {
     static let maximumReadingAge: TimeInterval = 15 * 60
     static let trendWindow: TimeInterval = 20 * 60
     static let minimumTrendReadings = 3
-    static let correctionGlucose = 180.0
-    static let minimumExpectedHourDrop = 30.0
+    static let correctionGlucose = LoopQuantity(unit: .milligramsPerDeciliter, doubleValue: 180)
+    static let minimumExpectedHourDrop = LoopQuantity(unit: .milligramsPerDeciliter, doubleValue: 30)
     /// Above this, rises may be meal rises: at most `.watch`.
-    static let maximumCarbsOnBoard = 5.0
+    static let maximumCarbsOnBoard = LoopQuantity(unit: .gram, doubleValue: 5)
     static let lookback: TimeInterval = 90 * 60
+
+    // The arithmetic below runs on plain numbers in these units.
+    private static let glucoseUnit = LoopUnit.milligramsPerDeciliter
+    private static let rateUnit = LoopUnit.milligramsPerDeciliterPerMinute
+    private static let insulinUnit = LoopUnit.internationalUnit
+    private static let carbUnit = LoopUnit.gram
 
     static func assess(_ input: InsulinEffectMonitorInput, settings: InsulinEffectMonitorSettings) -> InsulinEffectAssessment {
         guard settings.isEnabled,
               let latest = input.readings.last,
               input.now.timeIntervalSince(latest.date) <= maximumReadingAge,
-              let insulinOnBoard = input.insulinOnBoard else {
+              let insulinOnBoard = input.insulinOnBoard?.doubleValue(for: insulinUnit) else {
             return .unknown(at: input.now)
         }
         let recent = input.readings.filter { $0.date > latest.date.addingTimeInterval(-trendWindow) }
@@ -121,55 +168,54 @@ enum InsulinEffectMonitor {
             return .unknown(at: input.now)
         }
 
-        let carbsOnBoard = input.carbsOnBoard ?? 0
+        let latestGlucose = latest.glucose.doubleValue(for: glucoseUnit)
+        let carbsOnBoard = input.carbsOnBoard?.doubleValue(for: carbUnit) ?? 0
         var carbAllowanceRate: Double?
         if carbsOnBoard <= 0 {
             carbAllowanceRate = 0
-        } else if let sensitivity = input.insulinSensitivity, let carbRatio = input.carbRatio, carbRatio > 0 {
-            carbAllowanceRate = carbsOnBoard * sensitivity / carbRatio / settings.carbAllowanceMinutes
+        } else if let sensitivity = input.insulinSensitivity?.doubleValue(for: .milligramsPerDeciliterPerInternationalUnit),
+                  let carbRatio = input.carbRatio?.doubleValue(for: .gramsPerUnit), carbRatio > 0 {
+            carbAllowanceRate = carbsOnBoard * sensitivity / carbRatio / settings.carbAllowanceDuration.doubleValue(for: .minute)
         }
 
-        var assessment = InsulinEffectAssessment(level: .normal, signalLevel: .normal, date: input.now)
-        assessment.glucose = latest.glucose
-        assessment.insulinOnBoard = insulinOnBoard
-        assessment.carbsOnBoard = carbsOnBoard
-        assessment.carbAllowanceRate = carbAllowanceRate
-        assessment.riseRate = latest.trendRate ?? slope(of: recent)
-        assessment.counteractionRate = meanRate(input.counteraction, from: latest.date.addingTimeInterval(-trendWindow), to: latest.date)
-        assessment.discrepancy = input.discrepancies.last { $0.end > latest.date.addingTimeInterval(-10 * 60) }?.change
+        let riseRate = latest.trendRate?.doubleValue(for: rateUnit) ?? slope(of: recent)
+        let counteractionRate = meanRate(input.counteraction, from: latest.date.addingTimeInterval(-trendWindow), to: latest.date)
+        let discrepancy = input.discrepancies.last { $0.end > latest.date.addingTimeInterval(-10 * 60) }?.change.doubleValue(for: glucoseUnit)
+        var hourChange: Double?
+        var expectedHourDrop: Double?
         let hourAgo = input.readings
             .filter { (TimeInterval.minutes(50)...TimeInterval.minutes(70)).contains(latest.date.timeIntervalSince($0.date)) }
             .min { abs(latest.date.timeIntervalSince($0.date) - .hours(1)) < abs(latest.date.timeIntervalSince($1.date) - .hours(1)) }
         if let hourAgo {
-            let hourChange = latest.glucose - hourAgo.glucose
-            assessment.hourChange = hourChange
+            let change = latestGlucose - hourAgo.glucose.doubleValue(for: glucoseUnit)
+            hourChange = change
             // Counteraction is the observed change minus the insulin effect, so the insulin effect is what remains.
-            assessment.expectedHourDrop = integral(input.counteraction, from: hourAgo.date, to: latest.date) - hourChange
+            expectedHourDrop = integral(input.counteraction, from: hourAgo.date, to: latest.date) - change
         }
 
-        let hasInsulin = insulinOnBoard >= settings.minimumInsulinOnBoard
+        var signals = Set<InsulinEffectAssessment.Signal>()
+        let hasInsulin = insulinOnBoard >= settings.minimumInsulinOnBoard.doubleValue(for: insulinUnit)
         // Falling slower than forecast is not a rise; only a correction that stalls (checked below) matters then.
-        let isRising = (assessment.riseRate ?? 0) > 0
-        if let riseRate = assessment.riseRate, let allowance = carbAllowanceRate,
-           hasInsulin, riseRate - allowance >= settings.riseRateThreshold {
-            assessment.signals.insert(.fastRise)
+        let isRising = (riseRate ?? 0) > 0
+        if let riseRate, let allowance = carbAllowanceRate,
+           hasInsulin, riseRate - allowance >= settings.riseRateThreshold.doubleValue(for: rateUnit) {
+            signals.insert(.fastRise)
         }
-        if isRising, let counteraction = assessment.counteractionRate, let allowance = carbAllowanceRate,
-           counteraction - allowance >= settings.unexplainedRateThreshold {
-            assessment.signals.insert(.unexplainedRise)
+        if isRising, let counteraction = counteractionRate, let allowance = carbAllowanceRate,
+           counteraction - allowance >= settings.unexplainedRateThreshold.doubleValue(for: rateUnit) {
+            signals.insert(.unexplainedRise)
         }
-        if isRising, let discrepancy = assessment.discrepancy, discrepancy >= settings.discrepancyThreshold {
-            assessment.signals.insert(.aboveForecast)
+        if isRising, let discrepancy, discrepancy >= settings.discrepancyThreshold.doubleValue(for: glucoseUnit) {
+            signals.insert(.aboveForecast)
         }
-        if let hourChange = assessment.hourChange, let expectedDrop = assessment.expectedHourDrop,
-           expectedDrop >= minimumExpectedHourDrop,
+        if let hourChange, let expectedDrop = expectedHourDrop,
+           expectedDrop >= minimumExpectedHourDrop.doubleValue(for: glucoseUnit),
            -hourChange <= expectedDrop / 3,
-           latest.glucose >= correctionGlucose,
-           carbsOnBoard <= maximumCarbsOnBoard {
-            assessment.signals.insert(.correctionNotWorking)
+           latestGlucose >= correctionGlucose.doubleValue(for: glucoseUnit),
+           carbsOnBoard <= maximumCarbsOnBoard.doubleValue(for: carbUnit) {
+            signals.insert(.correctionNotWorking)
         }
 
-        let signals = assessment.signals
         var level = InsulinEffectLevel.normal
         if signals.contains(.correctionNotWorking)
             || (signals.contains(.fastRise) && (signals.contains(.unexplainedRise) || signals.contains(.aboveForecast)))
@@ -178,11 +224,20 @@ enum InsulinEffectMonitor {
         } else if !signals.isEmpty {
             level = .watch
         }
-        if carbsOnBoard > maximumCarbsOnBoard {
+        if carbsOnBoard > maximumCarbsOnBoard.doubleValue(for: carbUnit) {
             level = min(level, .watch)
         }
-        assessment.level = level
-        assessment.signalLevel = level
+
+        var assessment = InsulinEffectAssessment(level: level, signalLevel: level, signals: signals, date: input.now)
+        assessment.glucose = latest.glucose
+        assessment.insulinOnBoard = input.insulinOnBoard
+        assessment.carbsOnBoard = LoopQuantity(unit: carbUnit, doubleValue: carbsOnBoard)
+        assessment.carbAllowanceRate = carbAllowanceRate.map { LoopQuantity(unit: rateUnit, doubleValue: $0) }
+        assessment.riseRate = riseRate.map { LoopQuantity(unit: rateUnit, doubleValue: $0) }
+        assessment.counteractionRate = counteractionRate.map { LoopQuantity(unit: rateUnit, doubleValue: $0) }
+        assessment.discrepancy = discrepancy.map { LoopQuantity(unit: glucoseUnit, doubleValue: $0) }
+        assessment.hourChange = hourChange.map { LoopQuantity(unit: glucoseUnit, doubleValue: $0) }
+        assessment.expectedHourDrop = expectedHourDrop.map { LoopQuantity(unit: glucoseUnit, doubleValue: $0) }
         return assessment
     }
 
@@ -201,10 +256,10 @@ enum InsulinEffectMonitor {
         return result
     }
 
-    /// Least-squares slope, mg/dL/min.
-    static func slope(of readings: [InsulinEffectMonitorInput.Reading]) -> Double? {
+    /// Least-squares slope, in `rateUnit`.
+    private static func slope(of readings: [InsulinEffectMonitorInput.Reading]) -> Double? {
         guard readings.count >= 2, let first = readings.first?.date else { return nil }
-        let points = readings.map { (x: $0.date.timeIntervalSince(first) / 60, y: $0.glucose) }
+        let points = readings.map { (x: $0.date.timeIntervalSince(first) / 60, y: $0.glucose.doubleValue(for: glucoseUnit)) }
         let meanX = points.reduce(0) { $0 + $1.x } / Double(points.count)
         let meanY = points.reduce(0) { $0 + $1.y } / Double(points.count)
         let denominator = points.reduce(0) { $0 + ($1.x - meanX) * ($1.x - meanX) }
@@ -212,15 +267,15 @@ enum InsulinEffectMonitor {
         return points.reduce(0) { $0 + ($1.x - meanX) * ($1.y - meanY) } / denominator
     }
 
-    /// Time-weighted mean of the rates overlapping the range.
-    static func meanRate(_ rates: [InsulinEffectMonitorInput.Rate], from start: Date, to end: Date) -> Double? {
+    /// Time-weighted mean of the rates overlapping the range, in `rateUnit`.
+    private static func meanRate(_ rates: [InsulinEffectMonitorInput.Rate], from start: Date, to end: Date) -> Double? {
         let seconds = rates.reduce(0) { $0 + overlap(of: $1, from: start, to: end) }
         return seconds > 0 ? integral(rates, from: start, to: end) * 60 / seconds : nil
     }
 
-    /// Sum of rate x overlapping minutes, mg/dL.
-    static func integral(_ rates: [InsulinEffectMonitorInput.Rate], from start: Date, to end: Date) -> Double {
-        rates.reduce(0) { $0 + $1.rate * overlap(of: $1, from: start, to: end) / 60 }
+    /// Sum of rate x overlapping minutes, in `glucoseUnit`.
+    private static func integral(_ rates: [InsulinEffectMonitorInput.Rate], from start: Date, to end: Date) -> Double {
+        rates.reduce(0) { $0 + $1.rate.doubleValue(for: rateUnit) * overlap(of: $1, from: start, to: end) / 60 }
     }
 
     private static func overlap(of rate: InsulinEffectMonitorInput.Rate, from start: Date, to end: Date) -> TimeInterval {
@@ -237,14 +292,14 @@ extension InsulinEffectMonitorInput {
             readings: [],
             counteraction: output.effects.insulinCounteraction
                 .filter { $0.endDate >= start }
-                .map { Rate(start: $0.startDate, end: $0.endDate, rate: $0.mgdlPerSecond * 60) },
+                .map { Rate(start: $0.startDate, end: $0.endDate, rate: LoopQuantity(unit: .milligramsPerDeciliterPerSecond, doubleValue: $0.mgdlPerSecond)) },
             discrepancies: output.effects.retrospectiveGlucoseDiscrepancies
                 .filter { $0.endDate >= start }
-                .map { Change(end: $0.endDate, change: $0.mgdl) },
-            insulinOnBoard: output.activeInsulin,
-            carbsOnBoard: output.activeCarbs,
-            insulinSensitivity: input.sensitivityMgdlPerUnit.closestPrior(to: now)?.value,
-            carbRatio: input.carbRatio.closestPrior(to: now)?.value
+                .map { Change(end: $0.endDate, change: LoopQuantity(unit: .milligramsPerDeciliter, doubleValue: $0.mgdl)) },
+            insulinOnBoard: output.activeInsulin.map { LoopQuantity(unit: .internationalUnit, doubleValue: $0) },
+            carbsOnBoard: output.activeCarbs.map { LoopQuantity(unit: .gram, doubleValue: $0) },
+            insulinSensitivity: input.sensitivityMgdlPerUnit.closestPrior(to: now).map { LoopQuantity(unit: .milligramsPerDeciliterPerInternationalUnit, doubleValue: $0.value) },
+            carbRatio: input.carbRatio.closestPrior(to: now).map { LoopQuantity(unit: .gramsPerUnit, doubleValue: $0.value) }
         )
     }
 
@@ -254,6 +309,6 @@ extension InsulinEffectMonitorInput {
         return samples
             .filter { $0.startDate >= start && !$0.isDisplayOnly && !$0.wasUserEntered }
             .sorted { $0.startDate < $1.startDate }
-            .map { Reading(date: $0.startDate, glucose: $0.quantity.doubleValue(for: .milligramsPerDeciliter), trendRate: $0.trendRate?.doubleValue(for: .milligramsPerDeciliterPerMinute)) }
+            .map { Reading(date: $0.startDate, glucose: $0.quantity, trendRate: $0.trendRate) }
     }
 }

@@ -375,9 +375,9 @@ final class WatchDataManager: NSObject {
 
         let settings = self.settingsManager.loopSettings
 
-        let podStatus = PodStatus(rawPumpManager: deviceManager.rawPumpManager)
-        context.podWakeUpCount = podStatus.wakeUpCount
-        context.lastPodWakeUpDate = podStatus.lastWakeUpDate
+        let podWakeUps = deviceManager.pumpManager as? PodWakeUpReporting
+        context.podWakeUpCount = podWakeUps?.podWakeUpCount
+        context.lastPodWakeUpDate = podWakeUps?.lastPodWakeUpDate
 
         context.isClosedLoop = deviceManager.isAutomaticDosingActive
         context.isOnboardingCompleted = deviceManager.cgmManager?.isOnboarded == true && deviceManager.pumpManager?.isOnboarded == true

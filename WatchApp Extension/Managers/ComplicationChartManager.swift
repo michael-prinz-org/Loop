@@ -97,7 +97,7 @@ final class ComplicationChartManager {
 
         let attributedText = NSAttributedString(string: text, attributes: [
             .font: UIFont(name: "HelveticaNeue-Bold", size: 10) ?? .boldSystemFont(ofSize: 10),
-            .foregroundColor: data?.eventualGlucoseDisplayTier?.complicationColor ?? UIColor.chartLabel
+            .foregroundColor: data?.eventualGlucoseDisplayTier?.color ?? UIColor.chartLabel
         ])
         let size = attributedText.size()
         let x = scaler.xCoordinate(for: scaler.dates.end) - size.width - textInsets.right

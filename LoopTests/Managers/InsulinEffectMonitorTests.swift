@@ -5,17 +5,30 @@
 
 import XCTest
 import LoopCore
+import LoopKit
 @testable import Loop
 
 final class InsulinEffectMonitorTests: XCTestCase {
     private let now = Date(timeIntervalSince1970: 1_699_920_000)
     private let settings = InsulinEffectMonitorSettings()
 
+    private func mgdl(_ value: Double) -> LoopQuantity {
+        LoopQuantity(unit: .milligramsPerDeciliter, doubleValue: value)
+    }
+
+    private func mgdlValue(_ quantity: LoopQuantity?) -> Double {
+        quantity?.doubleValue(for: .milligramsPerDeciliter) ?? 0
+    }
+
+    private func perMinute(_ rate: LoopQuantity?) -> Double {
+        rate?.doubleValue(for: .milligramsPerDeciliterPerMinute) ?? 0
+    }
+
     /// One reading every 5 min, `values` ending at `end` (default now).
     private func readings(_ values: [Double], endingMinutesAgo: Double = 0) -> [InsulinEffectMonitorInput.Reading] {
         let end = now.addingTimeInterval(-endingMinutesAgo * 60)
         return values.enumerated().map { index, value in
-            InsulinEffectMonitorInput.Reading(date: end.addingTimeInterval(-Double(values.count - 1 - index) * 300), glucose: value, trendRate: nil)
+            InsulinEffectMonitorInput.Reading(date: end.addingTimeInterval(-Double(values.count - 1 - index) * 300), glucose: mgdl(value), trendRate: nil)
         }
     }
 
@@ -23,7 +36,7 @@ final class InsulinEffectMonitorTests: XCTestCase {
     private func counteraction(_ rate: Double) -> [InsulinEffectMonitorInput.Rate] {
         (0..<13).map { index in
             let end = now.addingTimeInterval(-Double(index) * 300)
-            return InsulinEffectMonitorInput.Rate(start: end.addingTimeInterval(-300), end: end, rate: rate)
+            return InsulinEffectMonitorInput.Rate(start: end.addingTimeInterval(-300), end: end, rate: LoopQuantity(unit: .milligramsPerDeciliterPerMinute, doubleValue: rate))
         }
     }
 
@@ -32,11 +45,11 @@ final class InsulinEffectMonitorTests: XCTestCase {
             now: now,
             readings: readings,
             counteraction: counteraction(rate),
-            discrepancies: [InsulinEffectMonitorInput.Change(end: now, change: discrepancy)],
-            insulinOnBoard: insulinOnBoard,
-            carbsOnBoard: carbsOnBoard,
-            insulinSensitivity: 40,
-            carbRatio: 10
+            discrepancies: [InsulinEffectMonitorInput.Change(end: now, change: mgdl(discrepancy))],
+            insulinOnBoard: insulinOnBoard.map { LoopQuantity(unit: .internationalUnit, doubleValue: $0) },
+            carbsOnBoard: LoopQuantity(unit: .gram, doubleValue: carbsOnBoard),
+            insulinSensitivity: LoopQuantity(unit: .milligramsPerDeciliterPerInternationalUnit, doubleValue: 40),
+            carbRatio: LoopQuantity(unit: .gramsPerUnit, doubleValue: 10)
         )
     }
 
@@ -55,8 +68,8 @@ final class InsulinEffectMonitorTests: XCTestCase {
         let result = InsulinEffectMonitor.assess(input(readings: readings(values), counteraction: 5, insulinOnBoard: 8, carbsOnBoard: 70), settings: settings)
         XCTAssertEqual(result.signals, [.fastRise, .unexplainedRise])
         XCTAssertEqual(result.level, .watch)
-        XCTAssertEqual(result.riseRate ?? 0, 3.48, accuracy: 0.001)
-        XCTAssertEqual(result.carbAllowanceRate ?? 0, 70 * 4 / 180, accuracy: 0.001)
+        XCTAssertEqual(perMinute(result.riseRate), 3.48, accuracy: 0.001)
+        XCTAssertEqual(perMinute(result.carbAllowanceRate), 70 * 4 / 180, accuracy: 0.001)
     }
 
     func testCarbsAboveFiveGramsCapAtWatch() {
@@ -103,8 +116,8 @@ final class InsulinEffectMonitorTests: XCTestCase {
         let result = InsulinEffectMonitor.assess(input(readings: hour(from: 250, to: 249), counteraction: 1, insulinOnBoard: 4, carbsOnBoard: 0), settings: settings)
         XCTAssertEqual(result.signals, [.correctionNotWorking])
         XCTAssertEqual(result.level, .attention)
-        XCTAssertEqual(result.hourChange ?? 0, -1, accuracy: 0.001)
-        XCTAssertEqual(result.expectedHourDrop ?? 0, 61, accuracy: 0.001)
+        XCTAssertEqual(mgdlValue(result.hourChange), -1, accuracy: 0.001)
+        XCTAssertEqual(mgdlValue(result.expectedHourDrop), 61, accuracy: 0.001)
     }
 
     func testFreshCorrectionDoesNotSignal() {
@@ -117,7 +130,7 @@ final class InsulinEffectMonitorTests: XCTestCase {
     func testCorrectionThresholdOnExpectedDrop() {
         // Counteraction x 60 min = expected drop when glucose stays flat.
         let atThreshold = InsulinEffectMonitor.assess(input(readings: hour(from: 250, to: 250), counteraction: 0.5, insulinOnBoard: 2, carbsOnBoard: 0), settings: settings)
-        XCTAssertEqual(atThreshold.expectedHourDrop ?? 0, 30, accuracy: 0.001)
+        XCTAssertEqual(mgdlValue(atThreshold.expectedHourDrop), 30, accuracy: 0.001)
         XCTAssertEqual(atThreshold.signals, [.correctionNotWorking])
 
         let below = InsulinEffectMonitor.assess(input(readings: hour(from: 250, to: 250), counteraction: 0.48, insulinOnBoard: 2, carbsOnBoard: 0), settings: settings)
@@ -146,7 +159,7 @@ final class InsulinEffectMonitorTests: XCTestCase {
 
     func testOneMissingReadingStillAssesses() {
         // Readings 15, 5 and 0 min ago; the one 10 min ago is missing.
-        let values = [InsulinEffectMonitorInput.Reading(date: now.addingTimeInterval(-15 * 60), glucose: 145, trendRate: nil)] + readings([150, 155])
+        let values = [InsulinEffectMonitorInput.Reading(date: now.addingTimeInterval(-15 * 60), glucose: mgdl(145), trendRate: nil)] + readings([150, 155])
         let result = InsulinEffectMonitor.assess(input(readings: values, counteraction: 0, insulinOnBoard: 2, carbsOnBoard: 0), settings: settings)
         XCTAssertEqual(result.level, .normal)
     }
@@ -195,9 +208,9 @@ final class InsulinEffectMonitorTests: XCTestCase {
     func testSensorTrendRateIsPreferred() {
         var values = readings(Array(repeating: 123.0, count: 11))
         let last = values.removeLast()
-        values.append(InsulinEffectMonitorInput.Reading(date: last.date, glucose: last.glucose, trendRate: 4))
+        values.append(InsulinEffectMonitorInput.Reading(date: last.date, glucose: last.glucose, trendRate: LoopQuantity(unit: .milligramsPerDeciliterPerMinute, doubleValue: 4)))
         let result = InsulinEffectMonitor.assess(input(readings: values, counteraction: 0, insulinOnBoard: 2, carbsOnBoard: 0), settings: settings)
-        XCTAssertEqual(result.riseRate, 4)
+        XCTAssertEqual(perMinute(result.riseRate), 4)
         XCTAssertEqual(result.level, .watch)
     }
 
@@ -226,5 +239,19 @@ final class InsulinEffectMonitorTests: XCTestCase {
 
         context.insulinEffectLevel = nil
         XCTAssertNil(WatchContext(rawValue: context.rawValue)?.insulinEffectLevel)
+    }
+
+    func testSettingsDecodeFromEarlierStoredNumbers() throws {
+        let stored = #"{"isEnabled":false,"riseRateThreshold":2.5,"minimumInsulinOnBoard":1.5,"unexplainedRateThreshold":3,"discrepancyThreshold":40,"carbAllowanceMinutes":120}"#
+        let decoded = try JSONDecoder().decode(InsulinEffectMonitorSettings.self, from: Data(stored.utf8))
+        XCTAssertFalse(decoded.isEnabled)
+        XCTAssertEqual(decoded.riseRateThreshold.doubleValue(for: .milligramsPerDeciliterPerMinute), 2.5)
+        XCTAssertEqual(decoded.minimumInsulinOnBoard.doubleValue(for: .internationalUnit), 1.5)
+        XCTAssertEqual(decoded.unexplainedRateThreshold.doubleValue(for: .milligramsPerDeciliterPerMinute), 3)
+        XCTAssertEqual(decoded.discrepancyThreshold.doubleValue(for: .milligramsPerDeciliter), 40)
+        XCTAssertEqual(decoded.carbAllowanceDuration.doubleValue(for: .minute), 120)
+
+        let roundTripped = try JSONDecoder().decode(InsulinEffectMonitorSettings.self, from: JSONEncoder().encode(decoded))
+        XCTAssertEqual(roundTripped, decoded)
     }
 }
