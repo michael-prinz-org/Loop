@@ -304,7 +304,12 @@ extension CLKComplicationTemplate {
             }
         }
 
-        return CLKTextProvider(byJoining: providers, separator: "")
+        // Joined pairwise through a format, so each segment keeps its own tint. (The Objective-C
+        // CLKTextProvider+Compound helper is no longer bridged into this target.)
+        // Never empty: the glucose text is always added.
+        return providers.dropFirst().reduce(providers[0]) { joined, next in
+            CLKTextProvider(format: "%@%@", joined, next)
+        }
     }
 
     /// Value and unit without the usual separating space, to save room on the complication. Pass `unit` to
