@@ -604,8 +604,6 @@ final class StatusTableViewController: LoopChartsTableViewController {
         }
     }
 
-    }
-
     override func reloadData(animated: Bool = false) async {
         dispatchPrecondition(condition: .onQueue(.main))
 
