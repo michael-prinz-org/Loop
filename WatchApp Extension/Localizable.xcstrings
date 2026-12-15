@@ -5,6 +5,12 @@
       "comment" : "Watch alert title for a meal time beyond the future-entry limit",
       "extractionState" : "manual",
       "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Essenszeit nicht erlaubt"
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -17,6 +23,12 @@
       "comment" : "Watch recovery instruction after rejecting a future carb entry",
       "extractionState" : "manual",
       "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wähle eine frühere Essenszeit und versuche es erneut. Es wurden keine Kohlenhydrate gespeichert und kein Bolus abgegeben."
+          }
+        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
@@ -35,16 +47,39 @@
 
     },
     " %@ ago" : {
-      "comment" : "Format string describing the time interval since the last completion date, last cgm or last pump communication. (1: The localized date components"
+      "comment" : "Format string describing the time interval since the last completion date, last cgm or last pump communication. (1: The localized date components",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : " vor %@"
+          }
+        }
+      }
     },
     " • " : {
 
     },
     " >%@ ago" : {
-      "comment" : "Format string describing the time interval since the last completion date, last cgm or last pump communication. (1: The localized date components"
+      "comment" : "Format string describing the time interval since the last completion date, last cgm or last pump communication. (1: The localized date components",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : " vor >%@"
+          }
+        }
+      }
     },
     " at %@" : {
-
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : " um %@"
+          }
+        }
+      }
     },
     "-" : {
 
@@ -1189,6 +1224,18 @@
         }
       }
     },
+    "Carbs" : {
+      "comment" : "Watch action button that adds carbs",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "KH"
+          }
+        }
+      }
+    },
     "Continue" : {
       "comment" : "Button text to continue from carb entry to bolus entry on Apple Watch",
       "localizations" : {
@@ -1315,7 +1362,14 @@
       }
     },
     "Current Delivery" : {
-
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aktuelle Abgabe"
+          }
+        }
+      }
     },
     "dB" : {
       "comment" : "The short unit display string for decibles",
@@ -1443,7 +1497,15 @@
       }
     },
     "Decreased" : {
-      "comment" : "Title for increased insulin delivery state"
+      "comment" : "Title for increased insulin delivery state",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Verringert"
+          }
+        }
+      }
     },
     "Dismiss" : {
       "comment" : "The action button title to dismiss an error message",
@@ -1565,7 +1627,14 @@
       }
     },
     "Ending Preset..." : {
-
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Preset wird beendet …"
+          }
+        }
+      }
     },
     "g" : {
       "comment" : "Short unit label for gram measurement",
@@ -1693,25 +1762,77 @@
       }
     },
     "HIGH" : {
-      "comment" : "String displayed instead of a glucose value above the CGM range"
+      "comment" : "String displayed instead of a glucose value above the CGM range",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "HOCH"
+          }
+        }
+      }
     },
     "Increased" : {
-      "comment" : "Title for increased insulin delivery state state"
+      "comment" : "Title for increased insulin delivery state state",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Erhöht"
+          }
+        }
+      }
     },
     "Last Bolus" : {
-
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Letzter Bolus"
+          }
+        }
+      }
     },
     "Last Connection" : {
-
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Letzte Verbindung"
+          }
+        }
+      }
     },
     "Last Loop" : {
-
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Letzter Loop"
+          }
+        }
+      }
     },
     "Last Reading" : {
-
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Letzter Wert"
+          }
+        }
+      }
     },
     "LOW" : {
-      "comment" : "String displayed instead of a glucose value below the CGM range"
+      "comment" : "String displayed instead of a glucose value below the CGM range",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "NIEDRIG"
+          }
+        }
+      }
     },
     "Make sure your iPhone is nearby and try again" : {
       "comment" : "The recovery message displayed after a glucose range override send attempt fails",
@@ -2295,10 +2416,25 @@
       }
     },
     "Next Reading" : {
-
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nächster Wert"
+          }
+        }
+      }
     },
     "No Delivery" : {
-      "comment" : "Title for increased insulin delivery state state"
+      "comment" : "Title for increased insulin delivery state state",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Keine Abgabe"
+          }
+        }
+      }
     },
     "Off" : {
       "comment" : "Label for off button",
@@ -2671,16 +2807,47 @@
       }
     },
     "on until %@" : {
-      "comment" : "The format for the description of a finite custom preset end date"
+      "comment" : "The format for the description of a finite custom preset end date",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "aktiv bis %@"
+          }
+        }
+      }
     },
     "on until carbs added" : {
-      "comment" : "The format for the description of a premeal preset end date"
+      "comment" : "The format for the description of a premeal preset end date",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "aktiv bis KH eingegeben"
+          }
+        }
+      }
     },
     "on until turned off" : {
-      "comment" : "The format for the description of an indefinite custom preset end date"
+      "comment" : "The format for the description of an indefinite custom preset end date",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "aktiv bis zum Ausschalten"
+          }
+        }
+      }
     },
     "One-time use override has ended." : {
-
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Das einmalige Preset ist beendet."
+          }
+        }
+      }
     },
     "Override" : {
       "comment" : "The text for the Watch button for enabling a temporary override",
@@ -2809,7 +2976,15 @@
       }
     },
     "Please complete onboarding to use the %1$@ Watch app" : {
-      "comment" : "Watch app onboarding prompt (1: app name)"
+      "comment" : "Watch app onboarding prompt (1: app name)",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bitte schließe die Einrichtung ab, um die %1$@ Watch-App zu nutzen"
+          }
+        }
+      }
     },
     "Please reconfirm the bolus amount." : {
       "comment" : "Alert message for updated bolus recommendation on Apple Watch",
@@ -3111,7 +3286,27 @@
       }
     },
     "Preset Delivery" : {
-      "comment" : "Title for neutral delivery state state with preset adjusting basal"
+      "comment" : "Title for neutral delivery state state with preset adjusting basal",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Abgabe nach Preset"
+          }
+        }
+      }
+    },
+    "Presets" : {
+      "comment" : "Watch action button that opens the presets",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Presets"
+          }
+        }
+      }
     },
     "QUANTITY_VALUE_AND_UNIT" : {
       "comment" : "Format string for combining localized numeric value and unit. (1: numeric value)(2: unit)",
@@ -3877,10 +4072,25 @@
       }
     },
     "Scheduled" : {
-      "comment" : "Title for neutral delivery state"
+      "comment" : "Title for neutral delivery state",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Geplant"
+          }
+        }
+      }
     },
     "Select Preset" : {
-
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Preset wählen"
+          }
+        }
+      }
     },
     "Send Failed" : {
       "comment" : "The title of the alert controller displayed after a glucose range override send attempt fails",
@@ -4003,22 +4213,68 @@
       }
     },
     "Sensor" : {
-      "comment" : "Title of the watch's sensor page when the sensor has no name yet"
+      "comment" : "Title of the watch's sensor page when the sensor has no name yet",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sensor"
+          }
+        }
+      }
     },
     "Start Preset" : {
-      "comment" : "Button text to confirm starting preset before using digital crown"
+      "comment" : "Button text to confirm starting preset before using digital crown",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Preset starten"
+          }
+        }
+      }
     },
     "starting at %@" : {
-      "comment" : "The format for the description of a custom preset start date"
+      "comment" : "The format for the description of a custom preset start date",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "beginnt um %@"
+          }
+        }
+      }
     },
     "Starting Preset..." : {
-
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Preset wird gestartet …"
+          }
+        }
+      }
     },
     "Suspended" : {
-      "comment" : "Title for increased insulin delivery state state"
+      "comment" : "Title for increased insulin delivery state state",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unterbrochen"
+          }
+        }
+      }
     },
     "Total Carbs" : {
-
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "KH gesamt"
+          }
+        }
+      }
     },
     "Turn Digital Crown\nto bolus" : {
       "comment" : "Help text for bolus confirmation on Apple Watch",
@@ -4110,10 +4366,24 @@
       }
     },
     "Turn Digital Crown to End" : {
-
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Drehe die digitale Krone zum Beenden"
+          }
+        }
+      }
     },
     "Turn Digital Crown to Start" : {
-
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Drehe die digitale Krone zum Starten"
+          }
+        }
+      }
     },
     "U" : {
       "comment" : "The short unit display string for international units of insulin",
