@@ -139,7 +139,7 @@ struct StatusTableView: View {
                 }
         } tabs: {
             ActionTab(
-                title: "Add Carbs",
+                title: String(localized: "Add Carbs", comment: "Tab bar button on the status screen that adds carbs"),
                 icon: "carbs",
                 tintColor: .carbTintColor
             ) {
@@ -147,7 +147,7 @@ struct StatusTableView: View {
             }
             
             ActionTab(
-                title: "Bolus",
+                title: String(localized: "Bolus"),
                 icon: "bolus",
                 tintColor: .insulinTintColor
             ) {
@@ -155,7 +155,7 @@ struct StatusTableView: View {
             }
             
             ActionTab(
-                title: "Presets",
+                title: String(localized: "Presets"),
                 icon: viewModel.temporaryPresetsManager.activeOverride != nil
                     ? "presets-selected"
                     : "presets",
@@ -165,7 +165,7 @@ struct StatusTableView: View {
             }
             
             ActionTab(
-                title: "Settings",
+                title: String(localized: "Settings"),
                 icon: "settings",
                 tintColor: .secondaryLabel
             ) {

@@ -5595,6 +5595,18 @@
         }
       }
     },
+    "Add Carbs" : {
+      "comment" : "Tab bar button on the status screen that adds carbs",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "KH hinzufügen"
+          }
+        }
+      }
+    },
     "Add CGM" : {
       "comment" : "The title of the CGM chooser in settings\nTitle text for button to add CGM device\nTitle text for button to set up a CGM",
       "localizations" : {
@@ -31105,7 +31117,15 @@
 
     },
     "Presets" : {
-      "comment" : "Presets screen title\nTitle text for button to Preset Settings"
+      "comment" : "Presets screen title\nTitle text for button to Preset Settings",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Presets"
+          }
+        }
+      }
     },
     "Presets can be used for a variety of situations. Explore the uses below to learn tips for these common scenarios." : {
 
