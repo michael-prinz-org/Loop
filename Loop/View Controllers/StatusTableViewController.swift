@@ -1547,7 +1547,9 @@ final class StatusTableViewController: LoopChartsTableViewController {
 
                 if  let total = totalDelivery,
                     let totalString = integerFormatter.string(from: total) {
-                    cell.setSubtitleLabel(label: String(format: NSLocalizedString("%@ U Total", comment: "The subtitle format describing total insulin. (1: localized insulin total)"), totalString))
+                    let totalText = String(format: NSLocalizedString("%@ U Total", comment: "The subtitle format describing total insulin. (1: localized insulin total)"), totalString)
+                    // Same font as the glucose chart's "Eventually" subtitle; the cell only takes attributed text now.
+                    cell.setSubtitleLabel(label: NSAttributedString(string: totalText, attributes: [.font: UIFont.systemFont(ofSize: 15, weight: .regular)]))
                 } else {
                     cell.setSubtitleLabel(label: nil)
                 }

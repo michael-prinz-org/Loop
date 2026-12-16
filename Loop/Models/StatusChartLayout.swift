@@ -7,6 +7,7 @@
 
 import Foundation
 import CoreGraphics
+import LoopCore
 import LoopKit
 
 /// How many hours the status screen's glucose and insulin delivery charts show across the screen.
