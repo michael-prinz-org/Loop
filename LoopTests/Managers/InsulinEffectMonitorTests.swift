@@ -169,7 +169,7 @@ final class InsulinEffectMonitorTests: XCTestCase {
         let values = Array(repeating: 123.0, count: 8) + [140, 158, 175]
         let above = InsulinEffectMonitor.assess(input(readings: readings(values), counteraction: 0, insulinOnBoard: 1.2, carbsOnBoard: 0), settings: settings)
         XCTAssertTrue(above.signals.contains(.fastRise))
-        XCTAssertEqual(above.insulinOnBoard ?? 0, 1.2, accuracy: 0.001)
+        XCTAssertEqual(above.insulinOnBoard?.doubleValue(for: .internationalUnit) ?? 0, 1.2, accuracy: 0.001)
 
         let below = InsulinEffectMonitor.assess(input(readings: readings(values), counteraction: 0, insulinOnBoard: 0.6, carbsOnBoard: 0), settings: settings)
         XCTAssertFalse(below.signals.contains(.fastRise))
