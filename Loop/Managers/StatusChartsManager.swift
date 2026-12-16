@@ -156,14 +156,25 @@ extension Array where Element == DoseEntry {
         guard let schedule else {
             return self
         }
-        return flatMap { dose -> [DoseEntry] in
+        return withScheduledBasalRates { schedule.between(start: $0.startDate, end: $0.endDate) }
+    }
+
+    /// The same, with the basal rates that were in effect (for example the basal history with overrides applied).
+    func withScheduledBasalRates(from history: [AbsoluteScheduleValue<Double>]) -> [DoseEntry] {
+        withScheduledBasalRates { dose in
+            history.filter { $0.endDate > dose.startDate && $0.startDate < dose.endDate }
+        }
+    }
+
+    private func withScheduledBasalRates(segments: (DoseEntry) -> [AbsoluteScheduleValue<Double>]) -> [DoseEntry] {
+        flatMap { dose -> [DoseEntry] in
             guard dose.type == .tempBasal || dose.type == .suspend,
                   dose.scheduledBasalRate == nil,
                   dose.endDate > dose.startDate
             else {
                 return [dose]
             }
-            let parts: [DoseEntry] = schedule.between(start: dose.startDate, end: dose.endDate).compactMap { item in
+            let parts: [DoseEntry] = segments(dose).compactMap { item in
                 guard var part = dose.trimmed(from: item.startDate, to: item.endDate, syncIdentifier: dose.syncIdentifier) else {
                     return nil
                 }

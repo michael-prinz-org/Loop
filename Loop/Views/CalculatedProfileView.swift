@@ -182,6 +182,12 @@ struct CalculatedValueChange {
     /// synced to the pump first and only saved once the pump has them. `completion` runs on the main queue.
     func apply(to viewModel: TherapySettingsViewModel, completion: @escaping (Error?) -> Void) {
         let settings = viewModel.therapySettings
+        /// Saves and reports this save's refusal only: `saveError` is never cleared by the view model.
+        func save(_ operation: () -> Void) {
+            viewModel.saveError = nil
+            operation()
+            completion(viewModel.saveError)
+        }
         switch kind {
         case .basal:
             guard let schedule = settings.basalRateSchedule else {
@@ -202,8 +208,7 @@ struct CalculatedValueChange {
                 DispatchQueue.main.async {
                     switch result {
                     case .success(let synced):
-                        viewModel.saveBasalRates(basalRates: synced)
-                        completion(viewModel.saveError)
+                        save { viewModel.saveBasalRates(basalRates: synced) }
                     case .failure(let error):
                         completion(error)
                     }
@@ -227,8 +232,7 @@ struct CalculatedValueChange {
                 completion(ApplyError.invalidSchedule)
                 return
             }
-            viewModel.saveInsulinSensitivitySchedule(insulinSensitivitySchedule: updated)
-            completion(viewModel.saveError)
+            save { viewModel.saveInsulinSensitivitySchedule(insulinSensitivitySchedule: updated) }
         case .carbRatio:
             guard let schedule = settings.carbRatioSchedule else {
                 completion(ApplyError.invalidSchedule)
@@ -244,8 +248,7 @@ struct CalculatedValueChange {
                 completion(ApplyError.invalidSchedule)
                 return
             }
-            viewModel.saveCarbRatioSchedule(carbRatioSchedule: updated)
-            completion(viewModel.saveError)
+            save { viewModel.saveCarbRatioSchedule(carbRatioSchedule: updated) }
         }
     }
 }

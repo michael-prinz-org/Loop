@@ -76,7 +76,9 @@ extension LoopDataManager: TherapyOptimizerDataSource {
         guard !carbRatio.isEmpty else {
             throw LoopError.configurationError(.carbRatioSchedule)
         }
-        let basalWithOverrides = overrides.applyBasal(over: basal).algorithmSchedule()
+        // Doses are stamped with the same basal the insulin effects are net of.
+        let basalHistoryWithOverrides = overrides.applyBasal(over: basal)
+        let basalWithOverrides = basalHistoryWithOverrides.algorithmSchedule()
         let sensitivityWithOverrides = overrides.applySensitivity(over: sensitivity).algorithmMgdlSchedule()
         let carbRatioWithOverrides = overrides.applyCarbRatio(over: carbRatio).algorithmSchedule()
 
@@ -104,7 +106,7 @@ extension LoopDataManager: TherapyOptimizerDataSource {
             glucose: glucose,
             insulinEffects: insulinEffects.map(\.loopKit),
             counteraction: counteraction.map(\.loopKit),
-            doses: doses.withScheduledBasalRates(from: temporaryPresetsManager.basalRateScheduleApplyingOverrideHistory),
+            doses: doses.withScheduledBasalRates(from: basalHistoryWithOverrides),
             netInsulinOnBoard: netInsulinOnBoard.map(\.loopKit),
             carbsOnBoard: carbsOnBoard.map(\.loopKit),
             carbEntries: carbEntries.filter { $0.startDate >= start }
