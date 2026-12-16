@@ -145,3 +145,32 @@ extension StatusChartsManager {
         return chart(atIndex: ChartIndex.cob.rawValue, frame: frame)
     }
 }
+
+
+extension Array where Element == DoseEntry {
+    /// Temp basals and suspensions with the scheduled basal rate they ran against, split where the
+    /// schedule changes, so the insulin delivery chart can show how far basal was reduced. Before the
+    /// upstream 3.17 merge DoseStore returned normalized doses annotated like this; it no longer does.
+    /// Doses that already carry their scheduled rate are kept as they are.
+    func withScheduledBasalRates(from schedule: BasalRateSchedule?) -> [DoseEntry] {
+        guard let schedule else {
+            return self
+        }
+        return flatMap { dose -> [DoseEntry] in
+            guard dose.type == .tempBasal || dose.type == .suspend,
+                  dose.scheduledBasalRate == nil,
+                  dose.endDate > dose.startDate
+            else {
+                return [dose]
+            }
+            let parts: [DoseEntry] = schedule.between(start: dose.startDate, end: dose.endDate).compactMap { item in
+                guard var part = dose.trimmed(from: item.startDate, to: item.endDate, syncIdentifier: dose.syncIdentifier) else {
+                    return nil
+                }
+                part.scheduledBasalRate = LoopQuantity(unit: .internationalUnitsPerHour, doubleValue: item.value)
+                return part
+            }
+            return parts.isEmpty ? [dose] : parts
+        }
+    }
+}

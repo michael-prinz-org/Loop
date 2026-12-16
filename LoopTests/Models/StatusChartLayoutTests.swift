@@ -95,3 +95,63 @@ class StatusChartLayoutTests: XCTestCase {
         XCTAssertEqual(makeLayout(.twentyFourHours, plotWidth: landscapePlotWidth).axisStepHours, 3)
     }
 }
+
+/// The scheduled basal rate the insulin delivery chart measures reduced basal against.
+class StatusChartDoseScheduledBasalTests: XCTestCase {
+
+    private let midnight = ISO8601DateFormatter().date(from: "2026-01-01T00:00:00Z")!
+
+    /// 1 U/h from midnight, 2 U/h from noon, in UTC.
+    private var schedule: BasalRateSchedule {
+        BasalRateSchedule(
+            dailyItems: [
+                RepeatingScheduleValue(startTime: .hours(0), value: 1.0),
+                RepeatingScheduleValue(startTime: .hours(12), value: 2.0)
+            ],
+            timeZone: TimeZone(identifier: "UTC")!
+        )!
+    }
+
+    private func date(hours: Double) -> Date {
+        midnight.addingTimeInterval(.hours(hours))
+    }
+
+    func testTempBasalAcrossScheduleChangeIsSplitWithEachScheduledRate() {
+        let tempBasal = DoseEntry(type: .tempBasal, startDate: date(hours: 11), endDate: date(hours: 13), value: 0, unit: .unitsPerHour)
+
+        let doses = [tempBasal].withScheduledBasalRates(from: schedule)
+
+        XCTAssertEqual(doses.map(\.startDate), [date(hours: 11), date(hours: 12)])
+        XCTAssertEqual(doses.map(\.endDate), [date(hours: 12), date(hours: 13)])
+        XCTAssertEqual(doses.map { $0.scheduledBasalRate?.doubleValue(for: .internationalUnitsPerHour) }, [1.0, 2.0])
+        XCTAssertEqual(doses.map(\.netBasalUnitsPerHour), [-1.0, -2.0])
+    }
+
+    func testSuspendGetsTheScheduledRate() {
+        let suspend = DoseEntry(type: .suspend, startDate: date(hours: 1), endDate: date(hours: 2), value: 0, unit: .units)
+
+        let doses = [suspend].withScheduledBasalRates(from: schedule)
+
+        XCTAssertEqual(doses.count, 1)
+        XCTAssertEqual(doses.first?.scheduledBasalRate?.doubleValue(for: .internationalUnitsPerHour), 1.0)
+    }
+
+    func testBolusesAndAnnotatedDosesAreKept() {
+        let bolus = DoseEntry(type: .bolus, startDate: date(hours: 11), endDate: date(hours: 11), value: 2, unit: .units)
+        let annotated = DoseEntry(type: .tempBasal, startDate: date(hours: 11), endDate: date(hours: 13), value: 0.5, unit: .unitsPerHour, scheduledBasalRate: LoopQuantity(unit: .internationalUnitsPerHour, doubleValue: 0.8))
+
+        let doses = [bolus, annotated].withScheduledBasalRates(from: schedule)
+
+        XCTAssertEqual(doses.count, 2)
+        XCTAssertNil(doses[0].scheduledBasalRate)
+        XCTAssertEqual(doses[1].scheduledBasalRate?.doubleValue(for: .internationalUnitsPerHour), 0.8)
+        XCTAssertEqual(doses[1].endDate, date(hours: 13))
+    }
+
+    func testWithoutScheduleDosesAreUnchanged() {
+        let tempBasal = DoseEntry(type: .tempBasal, startDate: date(hours: 11), endDate: date(hours: 13), value: 0, unit: .unitsPerHour)
+
+        XCTAssertEqual([tempBasal].withScheduledBasalRates(from: nil).count, 1)
+        XCTAssertNil([tempBasal].withScheduledBasalRates(from: nil).first?.scheduledBasalRate)
+    }
+}
