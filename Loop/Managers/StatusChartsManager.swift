@@ -21,7 +21,9 @@ class StatusChartsManager: ChartsManager {
     }
 
     let glucose: PredictedGlucoseChart
-    let dose: DoseChart
+    // The bar chart of basal rates net of the schedule, with bolus markers. Upstream's DoseChart only
+    // marks boluses, so it cannot show how long or how far basal was reduced.
+    let dose: LegacyDoseChart
     let iob: IOBChart
     let cob: COBChart
 
@@ -30,7 +32,7 @@ class StatusChartsManager: ChartsManager {
     init(colors: ChartColorPalette, settings: ChartSettings, traitCollection: UITraitCollection) {
         let glucose = PredictedGlucoseChart(predictedGlucoseBounds: FeatureFlags.predictedGlucoseChartClampEnabled ? .default : nil,
                                             yAxisStepSizeMGDLOverride: FeatureFlags.predictedGlucoseChartClampEnabled ? 40 : nil)
-        let dose = DoseChart()
+        let dose = LegacyDoseChart()
         let iob = IOBChart()
         let cob = COBChart()
         self.glucose = glucose
@@ -125,7 +127,7 @@ extension StatusChartsManager {
 
 extension StatusChartsManager {
     func setDoseEntries(_ doseEntries: [DoseEntry]) {
-        dose.doseEntries = doseEntries
+        dose.doseEntries = doseEntries.map(\.chartedDose)
         invalidateChart(atIndex: ChartIndex.dose.rawValue)
     }
 
@@ -143,5 +145,21 @@ extension StatusChartsManager {
 
     func cobChart(withFrame frame: CGRect) -> Chart? {
         return chart(atIndex: ChartIndex.cob.rawValue, frame: frame)
+    }
+}
+
+
+private extension DoseEntry {
+    /// The dose as the insulin delivery chart draws it: a bolus by its units, basal by its rate
+    /// net of the scheduled rate (the chart divides `netBasalUnits` by the dose's duration).
+    var chartedDose: ChartedDose {
+        let duration = endDate.timeIntervalSince(startDate)
+        return ChartedDose(
+            type: type == .bolus ? .bolus : .basal,
+            startDate: startDate,
+            endDate: endDate,
+            volume: unitsInDeliverableIncrements,
+            netBasalUnits: type == .bolus ? netBasalUnits : netBasalUnitsPerHour * duration.hours
+        )
     }
 }
