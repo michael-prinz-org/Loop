@@ -123,6 +123,7 @@ class LoopAppManager: NSObject {
         self.launchOptions = launchOptions
 
         UserDefaults.standard.recordLaunchedVersion(BuildDetails.default.versionDescription)
+        UserDefaults.standard.clearRemovedTherapyProfiles()
 
         if FeatureFlags.siriEnabled && INPreferences.siriAuthorizationStatus() == .notDetermined {
             INPreferences.requestSiriAuthorization { _ in }

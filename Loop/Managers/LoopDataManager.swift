@@ -196,6 +196,8 @@ final class LoopDataManager: ObservableObject {
         })
 
 
+        TherapyOptimizer.shared.configure(dataSource: self)
+
         // Required for device settings in stored dosing decisions
         UIDevice.current.isBatteryMonitoringEnabled = true
 
@@ -491,6 +493,10 @@ final class LoopDataManager: ObservableObject {
             analyticsServicesManager?.loopDidError(error: loopError)
         }
         NotificationCenter.default.post(name: .LoopCycleCompleted, object: self)
+        if outcome.error == nil {
+            // Collects stored data at most once an hour; never talks to the pump.
+            TherapyOptimizer.shared.loopDidComplete(overrides: overrideHistory.getEvents())
+        }
 
         // DIY: refresh post-dose forecast and persist an "updateRemoteRecommendation"
         // decision (Nightscout's Loop pill + forecast source — paired with the just-stored

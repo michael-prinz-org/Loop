@@ -17,8 +17,9 @@ extension UserDefaults {
         case loopNotRunningNotifications = "com.loopkit.Loop.loopNotRunningNotifications"
         case inFlightAutomaticDose = "com.loopkit.Loop.inFlightAutomaticDose"
         case favoriteFoods = "com.loopkit.Loop.favoriteFoods"
-        case therapyProfiles = "com.loopkit.Loop.therapyProfiles"
-        case activeTherapyProfileID = "com.loopkit.Loop.activeTherapyProfileID"
+        /// The fork's own therapy profiles, removed; only cleared at launch.
+        case removedTherapyProfiles = "com.loopkit.Loop.therapyProfiles"
+        case removedActiveTherapyProfileID = "com.loopkit.Loop.activeTherapyProfileID"
         case insulinEffectMonitorSettings = "com.loopkit.Loop.insulinEffectMonitorSettings"
         case statusChartTimeWindow = "com.loopkit.Loop.statusChartTimeWindow"
         case automationHistory = "com.loopkit.Loop.automationHistory"
@@ -157,33 +158,10 @@ extension UserDefaults {
         }
     }
 
-    /// Loop's own therapy profiles (`SavedTherapyProfile`), not LoopKit's.
-    var savedTherapyProfiles: [SavedTherapyProfile] {
-        get {
-            guard let data = object(forKey: Key.therapyProfiles.rawValue) as? Data else {
-                return []
-            }
-            return (try? JSONDecoder().decode([SavedTherapyProfile].self, from: data)) ?? []
-        }
-        set {
-            do {
-                let data = try JSONEncoder().encode(newValue)
-                set(data, forKey: Key.therapyProfiles.rawValue)
-                SavedTherapyProfile.activeProfileSnapshot.value = nil
-            } catch {
-                assertionFailure("Unable to encode therapy profiles")
-            }
-        }
-    }
-
-    var activeSavedTherapyProfileID: UUID? {
-        get {
-            string(forKey: Key.activeTherapyProfileID.rawValue).flatMap(UUID.init(uuidString:))
-        }
-        set {
-            set(newValue?.uuidString, forKey: Key.activeTherapyProfileID.rawValue)
-            SavedTherapyProfile.activeProfileSnapshot.value = nil
-        }
+    /// Deletes the fork's own therapy profiles, which are gone; the live therapy settings are left as they are.
+    func clearRemovedTherapyProfiles() {
+        removeObject(forKey: Key.removedTherapyProfiles.rawValue)
+        removeObject(forKey: Key.removedActiveTherapyProfileID.rawValue)
     }
 
     var insulinEffectMonitorSettings: InsulinEffectMonitorSettings {

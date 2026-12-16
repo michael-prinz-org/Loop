@@ -476,14 +476,29 @@ extension SettingsView {
     }
 
     private var therapySettingsView: some View {
-        TherapySettingsScreen(makeBridge: {
-            StandardTherapySettingsBridge(
-                liveViewModel: TherapySettingsViewModel(
-                    therapySettings: viewModel.therapySettings(),
-                    delegate: viewModel.therapySettingsViewModelDelegate
-                )
+        let settings = viewModel.therapySettings()
+        return TherapySettingsView(
+            mode: .settings,
+            viewModel: TherapySettingsViewModel(
+                therapySettings: settings,
+                delegate: viewModel.therapySettingsViewModelDelegate
             )
-        })
+        )
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                ShareLink(
+                    item: TherapySettingsTextFormatter(glucoseUnit: displayGlucosePreference.unit).string(from: settings),
+                    subject: Text(TherapySettingsTextFormatter.title)
+                ) {
+                    Label {
+                        Text("Share Therapy Settings", comment: "Accessibility label for the therapy settings share button")
+                    } icon: {
+                        Image(systemName: "square.and.arrow.up")
+                    }
+                    .labelStyle(.iconOnly)
+                }
+            }
+        }
         .environmentObject(displayGlucosePreference)
         .environment(\.dismissAction, self.dismiss)
         .environment(\.appName, self.appName)
@@ -492,6 +507,16 @@ extension SettingsView {
         .environment(\.glucoseTintColor, self.glucoseTintColor)
         .environment(\.guidanceColors, self.guidanceColors)
         .environment(\.insulinTintColor, self.insulinTintColor)
+    }
+
+    /// Applies calculated values to the live therapy settings through the same view model as Therapy Settings.
+    private var calculatedProfileView: some View {
+        CalculatedProfileView(
+            therapySettingsViewModel: TherapySettingsViewModel(
+                therapySettings: viewModel.therapySettings(),
+                delegate: viewModel.therapySettingsViewModelDelegate
+            )
+        )
     }
 
     private var therapySection: some View {
@@ -503,6 +528,18 @@ extension SettingsView {
                             label: NSLocalizedString("Therapy Settings", comment: "Title text for button to Therapy Settings"),
                             descriptiveText: NSLocalizedString("Diabetes Treatment", comment: "Descriptive text for Therapy Settings"))
                 .accessibilityIdentifier("button_TherapySettings")
+            }
+
+            NavigationLink(destination: calculatedProfileView) {
+                LargeButton(action: { },
+                            includeArrow: false,
+                            imageView: Image(systemName: "wand.and.stars")
+                                .resizable()
+                                .aspectRatio(contentMode: .fit)
+                                .foregroundColor(.accentColor)
+                                .frame(width: 30),
+                            label: NSLocalizedString("Calculated Profile", comment: "Title of the calculated therapy profile view"),
+                            descriptiveText: NSLocalizedString("Therapy settings calculated from your data", comment: "Descriptive text for the calculated therapy profile"))
             }
 
             NavigationLink(destination: InsulinEffectMonitorSettingsView().environmentObject(displayGlucosePreference)) {

@@ -13,6 +13,346 @@
     " -" : {
 
     },
+    "%d days" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%d Tage"
+          }
+        }
+      }
+    },
+    "All day" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ganztägig"
+          }
+        }
+      }
+    },
+    "All entries %+.0f %%; the hourly pattern is kept." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Alle Einträge %+.0f %%; das Stundenmuster bleibt erhalten."
+          }
+        }
+      }
+    },
+    "All stored days and calculated values are deleted. Only the last days still in Loop can be collected again." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Alle gespeicherten Tage und berechneten Werte werden gelöscht. Nur die letzten Tage, die noch in Loop sind, können erneut gesammelt werden."
+          }
+        }
+      }
+    },
+    "Apply" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Übernehmen"
+          }
+        }
+      }
+    },
+    "Apply Calculated Value?" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Berechneten Wert übernehmen?"
+          }
+        }
+      }
+    },
+    "Basal Rates (U/hr)" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Basalrate (IE/h)"
+          }
+        }
+      }
+    },
+    "Basal rates are sent to the pump." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Basalraten werden an die Pumpe gesendet."
+          }
+        }
+      }
+    },
+    "Basal rates, insulin sensitivities and carb ratios must be set up first." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Basalraten, Insulinempfindlichkeiten und KH-Verhältnisse müssen zuerst eingerichtet werden."
+          }
+        }
+      }
+    },
+    "Calculate Profile" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Profil berechnen"
+          }
+        }
+      }
+    },
+    "Calculated from periods without carbs, overrides (and 4 hours after), lows or unannounced meals and compared with the therapy settings, which are followed automatically when they change. The values change dosing only when you tap a value with at least 3 days of data to apply it to the therapy settings." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Berechnet aus Zeiträumen ohne Kohlenhydrate, Overrides (und 4 Stunden danach), Unterzuckerungen oder nicht eingegebene Mahlzeiten und mit den Therapieeinstellungen verglichen, denen die Berechnung automatisch folgt, wenn sie sich ändern. Die Werte ändern die Dosierung erst, wenn du einen Wert mit mindestens 3 Tagen Daten antippst und in die Therapieeinstellungen übernimmst."
+          }
+        }
+      }
+    },
+    "Calculated Profile" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Berechnetes Profil"
+          }
+        }
+      }
+    },
+    "Calculating…" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wird berechnet…"
+          }
+        }
+      }
+    },
+    "Carb Ratios (g/U)" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "KH-Verhältnis (g/IE)"
+          }
+        }
+      }
+    },
+    "Collected data is kept when the calculation is turned off. Up to 90 days are stored, including Loop's original glucose, insulin and carb records, so values can be calculated again later." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gesammelte Daten bleiben erhalten, wenn die Berechnung ausgeschaltet wird. Bis zu 90 Tage werden gespeichert, einschließlich Loops ursprünglicher Glukose-, Insulin- und KH-Einträge, damit die Werte später neu berechnet werden können."
+          }
+        }
+      }
+    },
+    "Current · Calculated · Change · Days" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aktuell · Berechnet · Änderung · Tage"
+          }
+        }
+      }
+    },
+    "Days of data" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tage mit Daten"
+          }
+        }
+      }
+    },
+    "Days stored for recalculation" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gespeicherte Tage zur Neuberechnung"
+          }
+        }
+      }
+    },
+    "Delete Collected Data" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gesammelte Daten löschen"
+          }
+        }
+      }
+    },
+    "Delete Collected Data?" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gesammelte Daten löschen?"
+          }
+        }
+      }
+    },
+    "Insulin Sensitivities (%@/U)" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Insulinempfindlichkeit (%@/IE)"
+          }
+        }
+      }
+    },
+    "Last update" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Letzte Aktualisierung"
+          }
+        }
+      }
+    },
+    "Processed until" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Verarbeitet bis"
+          }
+        }
+      }
+    },
+    "Recalculate" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Neu berechnen"
+          }
+        }
+      }
+    },
+    "The basal rate would be above the maximum basal rate of %.2f U/hr." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die Basalrate läge über der maximalen Basalrate von %.2f IE/h."
+          }
+        }
+      }
+    },
+    "The calculated value could not be applied." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Der berechnete Wert konnte nicht übernommen werden."
+          }
+        }
+      }
+    },
+    "The pump allows at most %d basal rate entries." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die Pumpe erlaubt höchstens %d Basalraten-Einträge."
+          }
+        }
+      }
+    },
+    "The therapy settings already match the calculated values." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die Therapieeinstellungen entsprechen bereits den berechneten Werten."
+          }
+        }
+      }
+    },
+    "The therapy settings already use %@." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die Therapieeinstellungen verwenden bereits %@."
+          }
+        }
+      }
+    },
+    "The value is outside the limits allowed in Therapy Settings." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Der Wert liegt außerhalb der in den Therapieeinstellungen erlaubten Grenzen."
+          }
+        }
+      }
+    },
+    "Therapy settings calculated from your data" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aus deinen Daten berechnete Therapieeinstellungen"
+          }
+        }
+      }
+    },
+    "This value is based on %1$d days of data; at least %2$d are needed to apply it." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dieser Wert beruht auf %1$d Tagen mit Daten; mindestens %2$d sind nötig, um ihn zu übernehmen."
+          }
+        }
+      }
+    },
+    "Total U/day" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gesamt IE/Tag"
+          }
+        }
+      }
+    },
+    "Window" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zeitraum"
+          }
+        }
+      }
+    },
     " - " : {
 
     },
