@@ -29,7 +29,8 @@ final class TherapySettingsTextFormatterTests: XCTestCase {
         // The mock settings also have an active 80–90 mg/dL override.
         XCTAssertTrue(text.contains("00:00  100–\(glucose(110))"))
         XCTAssertTrue(text.contains("08:00  105–\(glucose(115))"))
-        XCTAssertTrue(text.contains("00:00  10 g/U"))
+        // This fork shows carb ratios with one decimal (LoopKit QuantityFormatter, gramsPerUnit).
+        XCTAssertTrue(text.contains("00:00  10.0 g/U"))
         XCTAssertTrue(text.contains("15:00  0.85 U/hr"))
         XCTAssertTrue(text.contains("09:00  55 mg/dL/U"))
         XCTAssertTrue(text.contains("\(DeliveryLimits.Setting.maximumBasalRate.title): 5 U/hr"))
