@@ -75,17 +75,15 @@ struct InsulinEffectDetailView: View {
                     }
                 }
 
+                // Glucose, active insulin and active carbs are left out: the status screen already shows them.
                 if assessment.level != .unknown {
                     Section(header: Text(NSLocalizedString("Measurements", comment: "Header of the insulin effect measurements"))) {
-                        valueRow(NSLocalizedString("Glucose", comment: "Insulin effect measurement label"), glucose(assessment.glucose))
                         valueRow(NSLocalizedString("Sensor rise", comment: "Insulin effect measurement label"), rate(assessment.riseRate), signal: .fastRise)
                         valueRow(NSLocalizedString("Rise not explained by insulin", comment: "Insulin effect measurement label"), rate(assessment.counteractionRate), signal: .unexplainedRise)
                         valueRow(NSLocalizedString("Allowed for carbs", comment: "Insulin effect measurement label"), rate(assessment.carbAllowanceRate))
                         valueRow(NSLocalizedString("Above forecast (30 min)", comment: "Insulin effect measurement label"), glucose(assessment.discrepancy), signal: .aboveForecast)
                         valueRow(NSLocalizedString("Change in the last hour", comment: "Insulin effect measurement label"), glucose(assessment.hourChange), signal: .correctionNotWorking)
                         valueRow(NSLocalizedString("Expected from insulin (1 h)", comment: "Insulin effect measurement label"), glucose(assessment.expectedHourDrop.map { LoopQuantity(unit: $0.unit, doubleValue: -$0.doubleValue(for: $0.unit)) }), signal: .correctionNotWorking)
-                        valueRow(NSLocalizedString("Active insulin", comment: "Insulin effect measurement label"), assessment.insulinOnBoard.map { String(format: "%.1f IU", locale: .current, $0.doubleValue(for: .internationalUnit)) } ?? "–")
-                        valueRow(NSLocalizedString("Active carbs", comment: "Insulin effect measurement label"), assessment.carbsOnBoard.map { String(format: "%.0f g", locale: .current, $0.doubleValue(for: .gram)) } ?? "–")
                     }
                 }
 
