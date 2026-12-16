@@ -41,8 +41,10 @@ final class ComplicationController: NSObject, CLKComplicationDataSource {
                 displayName: "Glucose Graph",
                 supportedFamilies: [.graphicRectangular, .graphicExtraLarge,]
             ),
+            // ClockKit requires each descriptor to have its own identifier. With upstream's shared
+            // "glucosegraph", the Glucose Graph complication was no longer offered on the watch face.
             CLKComplicationDescriptor(
-                identifier: "glucosegraph",
+                identifier: "loopstatus",
                 displayName: "Loop Status",
                 supportedFamilies: [.circularSmall, .extraLarge, .graphicBezel, .graphicCircular, .graphicCorner, .modularLarge, .modularSmall, .utilitarianLarge, .utilitarianSmall, .utilitarianSmallFlat]
             )
