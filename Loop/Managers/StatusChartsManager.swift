@@ -124,8 +124,11 @@ extension StatusChartsManager {
 
 
 extension StatusChartsManager {
-    func setDoseEntries(_ doseEntries: [DoseEntry]) {
+    /// - Parameter maximumScheduledBasalRate: The highest rate of the basal schedule, in U/hour: the depth
+    ///   of the chart below its zero line.
+    func setDoseEntries(_ doseEntries: [DoseEntry], maximumScheduledBasalRate: Double?) {
         dose.doseEntries = doseEntries
+        dose.maximumScheduledBasalRate = maximumScheduledBasalRate
         invalidateChart(atIndex: ChartIndex.dose.rawValue)
     }
 
