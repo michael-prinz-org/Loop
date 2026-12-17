@@ -168,7 +168,22 @@ class LoopAppManager: NSObject {
 
     var isInInitialState: Bool { state == .initialize }
 
+    // launch() can be called twice before its first Task runs (scene connection and
+    // protected data becoming available), and launchManagers() suspends at awaits before
+    // it advances the state. A second resumeLaunch() would then run launchManagers()
+    // again, creating every manager twice and starting TrueTimeClient twice, which
+    // traps ("Already started"). The running resumeLaunch() walks all later states
+    // itself, so a second one has nothing to do.
+    private var isResumingLaunch = false
+
     private func resumeLaunch() async {
+        guard !isResumingLaunch else {
+            log.default("Launch already resuming; ignoring repeated resume")
+            return
+        }
+        isResumingLaunch = true
+        defer { isResumingLaunch = false }
+
         if state == .checkProtectedDataAvailable {
             checkProtectedDataAvailable()
         }
