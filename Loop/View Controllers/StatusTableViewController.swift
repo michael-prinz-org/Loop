@@ -1427,8 +1427,17 @@ final class StatusTableViewController: LoopChartsTableViewController {
                 cell.setChartGenerator(generator: { [weak self] (frame) in
                     return self?.scrollableChart(.dose, frame: frame)
                 })
-                cell.setTitleLabelText(label: NSLocalizedString("Insulin Delivery", comment: "The title of the insulin delivery graph"))
-                cell.setTitleTextColor(color: ChartColorPalette.primary.insulinTint)
+                // The chart's axis reads numbers only (its column is too narrow for units), so the title names
+                // them: boluses above the zero line in U, reduced basal below it in U/h.
+                let title = NSMutableAttributedString(
+                    string: NSLocalizedString("Insulin Delivery", comment: "The title of the insulin delivery graph"),
+                    attributes: [.font: UIFont.systemFont(ofSize: 17, weight: .semibold), .foregroundColor: ChartColorPalette.primary.insulinTint]
+                )
+                title.append(NSAttributedString(
+                    string: " U · U/h",
+                    attributes: [.font: UIFont.systemFont(ofSize: 15, weight: .regular), .foregroundColor: UIColor.secondaryLabel]
+                ))
+                cell.setTitleLabelText(label: title)
             case .timeWindow, .activeInsulinAndCarbs, .insulinEffect:
                 break
             }
