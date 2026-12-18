@@ -219,7 +219,7 @@ final class LostInsulinTests: XCTestCase {
         )
     }
 
-    func testMonitorEstimatesLostInsulinAtAWarningLevel() throws {
+    func testMonitorEstimatesLostInsulinAtAttention() throws {
         let result = InsulinEffectMonitor.assess(monitorInput(counteraction: 3, discrepancy: 40), settings: InsulinEffectMonitorSettings())
         XCTAssertEqual(result.level, .attention)
         let lost = try XCTUnwrap(result.lostInsulin)
@@ -233,6 +233,41 @@ final class LostInsulinTests: XCTestCase {
         let result = InsulinEffectMonitor.assess(monitorInput(counteraction: 0.5, discrepancy: 0), settings: InsulinEffectMonitorSettings())
         XCTAssertEqual(result.level, .normal)
         XCTAssertNil(result.lostInsulin)
+    }
+
+    /// Below the highest level a rise has likelier explanations than a leak, carbs above all.
+    func testMonitorDoesNotEstimateWhileOnlyWatching() {
+        let result = InsulinEffectMonitor.assess(monitorInput(counteraction: 3, discrepancy: 0), settings: InsulinEffectMonitorSettings())
+        XCTAssertEqual(result.level, .watch)
+        XCTAssertNil(result.lostInsulin)
+    }
+
+    /// Carbs entered after the fact push the level down to watching, which takes the estimate with it,
+    /// so the same rise is not dosed for twice.
+    func testMonitorDoesNotEstimateWithCarbsOnBoard() {
+        var input = monitorInput(counteraction: 3, discrepancy: 40)
+        input.carbsOnBoard = LoopQuantity(unit: .gram, doubleValue: 30)
+        let result = InsulinEffectMonitor.assess(input, settings: InsulinEffectMonitorSettings())
+        XCTAssertEqual(result.level, .watch)
+        XCTAssertNil(result.lostInsulin)
+    }
+
+    /// The estimate goes with the shown level: while the level is still held back, there is none.
+    func testEstimateIsDroppedWhileTheLevelIsHeldBack() throws {
+        let input = monitorInput(counteraction: 3, discrepancy: 40)
+        let settings = InsulinEffectMonitorSettings()
+        let first = InsulinEffectMonitor.assess(input, settings: settings)
+        XCTAssertNotNil(first.lostInsulin)
+
+        // First evaluation of the rise: nothing held the level yet, so the screen still reads normal
+        let held = InsulinEffectMonitor.persisting(first, after: nil)
+        XCTAssertEqual(held.level, .normal)
+        XCTAssertNil(held.lostInsulin)
+
+        // Second evaluation, with the first one's signal behind it
+        let shown = InsulinEffectMonitor.persisting(first, after: held)
+        XCTAssertEqual(shown.level, .attention)
+        XCTAssertNotNil(shown.lostInsulin)
     }
 
     // MARK: - Automatic booking

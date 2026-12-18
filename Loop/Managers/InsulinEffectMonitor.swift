@@ -193,7 +193,7 @@ struct InsulinEffectAssessment: Equatable {
     var expectedHourDrop: LoopQuantity?
     var insulinOnBoard: LoopQuantity?
     var carbsOnBoard: LoopQuantity?
-    /// Set only at a warning level
+    /// Set only while `level` is `.attention`
     var lostInsulin: LostInsulinEstimate?
 
     static func unknown(at date: Date) -> InsulinEffectAssessment {
@@ -299,7 +299,10 @@ enum InsulinEffectMonitor {
         assessment.discrepancy = discrepancy.map { LoopQuantity(unit: glucoseUnit, doubleValue: $0) }
         assessment.hourChange = hourChange.map { LoopQuantity(unit: glucoseUnit, doubleValue: $0) }
         assessment.expectedHourDrop = expectedHourDrop.map { LoopQuantity(unit: glucoseUnit, doubleValue: $0) }
-        if level.isWarning, let allowance = carbAllowanceRate, let sensitivity = input.insulinSensitivity,
+        // Only at the highest level, which allows at most `maximumCarbsOnBoard`: with carbs on board a rise has a
+        // likelier explanation than a leak, and entering forgotten carbs would otherwise leave the estimate standing
+        // and be dosed for twice. `persisting` drops it again while the level is still held back.
+        if level == .attention, let allowance = carbAllowanceRate, let sensitivity = input.insulinSensitivity,
            let insulinModel = input.insulinModel, let maxBolus = input.maxBolus {
             assessment.lostInsulin = LostInsulinEstimator.estimate(
                 counteraction: input.counteraction,
@@ -318,6 +321,10 @@ enum InsulinEffectMonitor {
 
     /// Lets `current` rise above the previous evaluation only when the previous one, at most `maximumReadingAge` old,
     /// already signalled at least that level. Falls immediately.
+    ///
+    /// A lost insulin estimate goes with the shown level, not with this evaluation's signal: while the level is still
+    /// held back, the screen reads a lower level, and an estimate under it would invite dosing for a rise the monitor
+    /// has not confirmed.
     static func persisting(_ current: InsulinEffectAssessment, after previous: InsulinEffectAssessment?) -> InsulinEffectAssessment {
         guard current.signalLevel != .unknown else {
             return current
@@ -328,6 +335,9 @@ enum InsulinEffectMonitor {
         }
         var result = current
         result.level = min(current.signalLevel, heldLevel)
+        if result.level != .attention {
+            result.lostInsulin = nil
+        }
         return result
     }
 
