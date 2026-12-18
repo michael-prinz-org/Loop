@@ -21,32 +21,41 @@ struct LostInsulinBookingView: View {
     let maximumUnits: (Date) -> LoopQuantity
     let onBook: (LoopQuantity, Date) -> Void
 
-    /// In hundredths of a unit, so the options compare exactly
-    @State private var hundredths: Int
+    /// Typed in, like the bolus amount
+    @State private var enteredString: String
     @State private var date: Date
+    @FocusState private var amountFocused: Bool
 
-    private static let step = 5
+    /// The bolus screen's formatter, so the amount is typed and shown the same way.
+    private static let amountFormatter: NumberFormatter = {
+        let formatter = QuantityFormatter(for: .internationalUnit)
+        formatter.numberFormatter.roundingMode = .down
+        return formatter.numberFormatter
+    }()
 
     init(estimate: LostInsulinEstimate?, now: Date, maximumUnits: @escaping (Date) -> LoopQuantity, onBook: @escaping (LoopQuantity, Date) -> Void) {
         self.now = now
         self.maximumUnits = maximumUnits
         self.onBook = onBook
-        _hundredths = State(initialValue: estimate.map { Int(($0.units.doubleValue(for: .internationalUnit) * 100).rounded()) } ?? 0)
+        let estimated = estimate?.units.doubleValue(for: .internationalUnit)
+        _enteredString = State(initialValue: estimated.flatMap { Self.amountFormatter.string(from: $0) } ?? "")
         _date = State(initialValue: estimate?.date ?? now)
     }
 
-    private var maximumHundredths: Int {
-        let maximum = Int((maximumUnits(date).doubleValue(for: .internationalUnit) * 100).rounded(.down))
-        return maximum / Self.step * Self.step
+    private var enteredAmount: Double {
+        Self.amountFormatter.number(from: enteredString)?.doubleValue ?? 0
     }
 
-    private var options: [Int] {
-        guard maximumHundredths >= Self.step else { return [0] }
-        return [0] + Array(stride(from: Self.step, through: maximumHundredths, by: Self.step))
+    private var maximumAmount: Double {
+        maximumUnits(date).doubleValue(for: .internationalUnit)
     }
 
-    private func units(_ hundredths: Int) -> LoopQuantity {
-        LoopQuantity(unit: .internationalUnit, doubleValue: Double(hundredths) / 100)
+    private var isMoreThanPossible: Bool {
+        enteredAmount > maximumAmount
+    }
+
+    private func units(_ amount: Double) -> LoopQuantity {
+        LoopQuantity(unit: .internationalUnit, doubleValue: amount)
     }
 
     var body: some View {
@@ -54,27 +63,31 @@ struct LostInsulinBookingView: View {
             List {
                 Section(footer: Text(String(
                     format: NSLocalizedString("At most %1$@: never more than the insulin still active, what was delivered from 3 hours before then until now, or the maximum bolus. After booking, the bolus screen opens with Loop's recommendation, which then includes the lost insulin.", comment: "Footer of the lost insulin booking screen (1: largest amount that can be booked)"),
-                    LostInsulinEntry.formatted(units(maximumHundredths))
+                    LostInsulinEntry.formatted(units(maximumAmount))
                 ))) {
-                    ExpandableWheelPicker(
-                        title: Text(NSLocalizedString("Amount", comment: "Label of the lost insulin amount")),
-                        selection: $hundredths,
-                        options: options,
-                        label: { LostInsulinEntry.formatted(units($0)) }
-                    )
+                    amountRow
                     DatePicker(
                         NSLocalizedString("Lost at", comment: "Label of the time the insulin was lost"),
                         selection: $date,
                         in: now.addingTimeInterval(-Self.maximumAge)...now,
                         displayedComponents: .hourAndMinute
                     )
+                    if isMoreThanPossible {
+                        Text(String(
+                            format: NSLocalizedString("More than the %1$@ that can have been lost then.", comment: "Warning on the lost insulin booking screen (1: largest amount that can be booked)"),
+                            LostInsulinEntry.formatted(units(maximumAmount))
+                        ))
+                        .font(.callout)
+                        .foregroundColor(.critical)
+                    }
                 }
 
                 Section {
                     Button(NSLocalizedString("Book and Open Bolus", comment: "Button that books lost insulin and opens the bolus screen")) {
-                        onBook(units(hundredths), date)
+                        amountFocused = false
+                        onBook(units(enteredAmount), date)
                     }
-                    .disabled(hundredths <= 0)
+                    .disabled(enteredAmount <= 0 || isMoreThanPossible)
                 }
             }
             .insetGroupedListStyle()
@@ -86,9 +99,36 @@ struct LostInsulinBookingView: View {
                         dismiss()
                     }
                 }
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button(NSLocalizedString("Done", comment: "Button that closes the keyboard")) {
+                        amountFocused = false
+                    }
+                }
             }
-            .onChange(of: date) { _ in
-                hundredths = min(hundredths, maximumHundredths)
+        }
+    }
+
+    private var amountRow: some View {
+        HStack {
+            Text(NSLocalizedString("Amount", comment: "Label of the lost insulin amount"))
+            Spacer()
+            HStack(alignment: .firstTextBaseline) {
+                TextField(Self.amountFormatter.string(from: 0.0) ?? "0", text: $enteredString)
+                    .keyboardType(.decimalPad)
+                    .textInputAutocapitalization(.never)
+                    .disableAutocorrection(true)
+                    .font(.title)
+                    .multilineTextAlignment(.trailing)
+                    .foregroundColor(.loopAccent)
+                    .focused($amountFocused)
+                    .onChange(of: enteredString) { _, newValue in
+                        if newValue.count > 5 {
+                            enteredString = String(newValue.prefix(5))
+                        }
+                    }
+                Text(QuantityFormatter(for: .internationalUnit).localizedUnitStringWithPlurality())
+                    .foregroundColor(Color(.secondaryLabel))
             }
         }
     }

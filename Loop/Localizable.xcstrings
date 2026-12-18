@@ -43682,6 +43682,18 @@
         }
       }
     },
+    "More than the %1$@ that can have been lost then." : {
+      "comment" : "Warning on the lost insulin booking screen (1: largest amount that can be booked)",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mehr als die %1$@, die zu diesem Zeitpunkt verloren gegangen sein können."
+          }
+        }
+      }
+    },
     "Lost at" : {
       "comment" : "Label of the time the insulin was lost",
       "extractionState" : "manual",
