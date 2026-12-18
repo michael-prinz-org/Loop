@@ -159,7 +159,7 @@ final class LostInsulinStore: @unchecked Sendable {
     func doseEntries(from start: Date, to end: Date? = nil) -> [DoseEntry] {
         entries
             .flatMap(\.doseEntries)
-            .filter { $0.startDate >= start && (end.map { date in $0.startDate <= date } ?? true) }
+            .filter { dose in dose.startDate >= start && (end.map { dose.startDate <= $0 } ?? true) }
             .sorted { $0.startDate < $1.startDate }
     }
 
