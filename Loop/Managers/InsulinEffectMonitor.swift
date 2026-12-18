@@ -21,13 +21,13 @@ struct InsulinEffectMonitorSettings: Equatable {
     var unexplainedRateThreshold = LoopQuantity(unit: .milligramsPerDeciliterPerMinute, doubleValue: 2)
     /// How far above Loop's forecast within 30 min.
     var discrepancyThreshold = LoopQuantity(unit: .milligramsPerDeciliter, doubleValue: 30)
-    /// Carbs on board are allowed to raise glucose as if all were absorbed within this time.
-    var carbAllowanceDuration = LoopQuantity(unit: .minute, doubleValue: 180)
 
     // Lost insulin (`LostInsulin.swift`). Booking it changes dosing; the monitor itself does not.
 
     /// Notify when insulin seems lost and booking is left to the user.
     var lostInsulinNotificationsEnabled = true
+    /// The lowest shown level that is notified about. Below it the estimate is only on the screen.
+    var lostInsulinNotificationLevel: InsulinEffectLevel = .watch
     /// Book the estimated lost insulin without asking, within the limits below.
     var automaticBookingEnabled = false
     /// Notify after each automatic booking.
@@ -50,8 +50,8 @@ extension InsulinEffectMonitorSettings: Codable {
         case minimumInsulinOnBoard
         case unexplainedRateThreshold
         case discrepancyThreshold
-        case carbAllowanceDuration = "carbAllowanceMinutes"
         case lostInsulinNotificationsEnabled
+        case lostInsulinNotificationLevel
         case automaticBookingEnabled
         case automaticBookingNotificationsEnabled
         case automaticBookingMaximumPerBooking
@@ -66,7 +66,6 @@ extension InsulinEffectMonitorSettings: Codable {
         .minimumInsulinOnBoard: .internationalUnit,
         .unexplainedRateThreshold: .milligramsPerDeciliterPerMinute,
         .discrepancyThreshold: .milligramsPerDeciliter,
-        .carbAllowanceDuration: .minute,
         .automaticBookingMaximumPerBooking: .internationalUnit,
         .automaticBookingMaximumPerPeriod: .internationalUnit,
         .automaticBookingPeriod: .minute,
@@ -89,8 +88,8 @@ extension InsulinEffectMonitorSettings: Codable {
             minimumInsulinOnBoard: try quantity(.minimumInsulinOnBoard, defaults.minimumInsulinOnBoard),
             unexplainedRateThreshold: try quantity(.unexplainedRateThreshold, defaults.unexplainedRateThreshold),
             discrepancyThreshold: try quantity(.discrepancyThreshold, defaults.discrepancyThreshold),
-            carbAllowanceDuration: try quantity(.carbAllowanceDuration, defaults.carbAllowanceDuration),
             lostInsulinNotificationsEnabled: try container.decodeIfPresent(Bool.self, forKey: .lostInsulinNotificationsEnabled) ?? defaults.lostInsulinNotificationsEnabled,
+            lostInsulinNotificationLevel: try container.decodeIfPresent(InsulinEffectLevel.self, forKey: .lostInsulinNotificationLevel) ?? defaults.lostInsulinNotificationLevel,
             automaticBookingEnabled: try container.decodeIfPresent(Bool.self, forKey: .automaticBookingEnabled) ?? defaults.automaticBookingEnabled,
             automaticBookingNotificationsEnabled: try container.decodeIfPresent(Bool.self, forKey: .automaticBookingNotificationsEnabled) ?? defaults.automaticBookingNotificationsEnabled,
             automaticBookingMaximumPerBooking: try quantity(.automaticBookingMaximumPerBooking, defaults.automaticBookingMaximumPerBooking),
@@ -112,8 +111,8 @@ extension InsulinEffectMonitorSettings: Codable {
         try encode(minimumInsulinOnBoard, .minimumInsulinOnBoard)
         try encode(unexplainedRateThreshold, .unexplainedRateThreshold)
         try encode(discrepancyThreshold, .discrepancyThreshold)
-        try encode(carbAllowanceDuration, .carbAllowanceDuration)
         try container.encode(lostInsulinNotificationsEnabled, forKey: .lostInsulinNotificationsEnabled)
+        try container.encode(lostInsulinNotificationLevel, forKey: .lostInsulinNotificationLevel)
         try container.encode(automaticBookingEnabled, forKey: .automaticBookingEnabled)
         try container.encode(automaticBookingNotificationsEnabled, forKey: .automaticBookingNotificationsEnabled)
         try encode(automaticBookingMaximumPerBooking, .automaticBookingMaximumPerBooking)
@@ -148,13 +147,14 @@ struct InsulinEffectMonitorInput {
     /// Chronological
     var readings: [Reading]
     var counteraction: [Rate]
+    /// What the entered carbs explain, interval by interval, from Loop's own dynamic absorption. The counteraction
+    /// contains the carb effect, so this is what has to come off it before a rise counts as unexplained.
+    var carbEffects: [Rate] = []
     var discrepancies: [Change]
     var insulinOnBoard: LoopQuantity?
     var carbsOnBoard: LoopQuantity?
     /// A glucose change per insulin unit, e.g. mg/dL/U
     var insulinSensitivity: LoopQuantity?
-    /// g/U
-    var carbRatio: LoopQuantity?
 
     /// Insulin delivered, lost insulin negative
     struct Delivery {
@@ -193,7 +193,7 @@ struct InsulinEffectAssessment: Equatable {
     var expectedHourDrop: LoopQuantity?
     var insulinOnBoard: LoopQuantity?
     var carbsOnBoard: LoopQuantity?
-    /// Set only while `level` is `.attention`
+    /// Set only while `level` is a warning level and at most `maximumCarbsOnBoard` are active
     var lostInsulin: LostInsulinEstimate?
 
     static func unknown(at date: Date) -> InsulinEffectAssessment {
@@ -207,7 +207,7 @@ enum InsulinEffectMonitor {
     static let minimumTrendReadings = 3
     static let correctionGlucose = LoopQuantity(unit: .milligramsPerDeciliter, doubleValue: 180)
     static let minimumExpectedHourDrop = LoopQuantity(unit: .milligramsPerDeciliter, doubleValue: 30)
-    /// Above this, rises may be meal rises: at most `.watch`.
+    /// Above this, rises may be meal rises: at most `.watch`, and never a lost insulin estimate.
     static let maximumCarbsOnBoard = LoopQuantity(unit: .gram, doubleValue: 5)
     static let lookback: TimeInterval = 90 * 60
 
@@ -231,13 +231,9 @@ enum InsulinEffectMonitor {
 
         let latestGlucose = latest.glucose.doubleValue(for: glucoseUnit)
         let carbsOnBoard = input.carbsOnBoard?.doubleValue(for: carbUnit) ?? 0
-        var carbAllowanceRate: Double?
-        if carbsOnBoard <= 0 {
-            carbAllowanceRate = 0
-        } else if let sensitivity = input.insulinSensitivity?.doubleValue(for: .milligramsPerDeciliterPerInternationalUnit),
-                  let carbRatio = input.carbRatio?.doubleValue(for: .gramsPerUnit), carbRatio > 0 {
-            carbAllowanceRate = carbsOnBoard * sensitivity / carbRatio / settings.carbAllowanceDuration.doubleValue(for: .minute)
-        }
+        // What the entered carbs explain over the same window the rise is read from. Taken from Loop's own
+        // dynamic absorption, so it follows the carbs as they were, not as they are now.
+        let carbAllowanceRate = meanRate(input.carbEffects, from: latest.date.addingTimeInterval(-trendWindow), to: latest.date) ?? 0
 
         let riseRate = latest.trendRate?.doubleValue(for: rateUnit) ?? slope(of: recent)
         let counteractionRate = meanRate(input.counteraction, from: latest.date.addingTimeInterval(-trendWindow), to: latest.date)
@@ -258,12 +254,12 @@ enum InsulinEffectMonitor {
         let hasInsulin = insulinOnBoard >= settings.minimumInsulinOnBoard.doubleValue(for: insulinUnit)
         // Falling slower than forecast is not a rise; only a correction that stalls (checked below) matters then.
         let isRising = (riseRate ?? 0) > 0
-        if let riseRate, let allowance = carbAllowanceRate,
-           hasInsulin, riseRate - allowance >= settings.riseRateThreshold.doubleValue(for: rateUnit) {
+        if let riseRate,
+           hasInsulin, riseRate - carbAllowanceRate >= settings.riseRateThreshold.doubleValue(for: rateUnit) {
             signals.insert(.fastRise)
         }
-        if isRising, let counteraction = counteractionRate, let allowance = carbAllowanceRate,
-           counteraction - allowance >= settings.unexplainedRateThreshold.doubleValue(for: rateUnit) {
+        if isRising, let counteraction = counteractionRate,
+           counteraction - carbAllowanceRate >= settings.unexplainedRateThreshold.doubleValue(for: rateUnit) {
             signals.insert(.unexplainedRise)
         }
         if isRising, let discrepancy, discrepancy >= settings.discrepancyThreshold.doubleValue(for: glucoseUnit) {
@@ -293,20 +289,21 @@ enum InsulinEffectMonitor {
         assessment.glucose = latest.glucose
         assessment.insulinOnBoard = input.insulinOnBoard
         assessment.carbsOnBoard = LoopQuantity(unit: carbUnit, doubleValue: carbsOnBoard)
-        assessment.carbAllowanceRate = carbAllowanceRate.map { LoopQuantity(unit: rateUnit, doubleValue: $0) }
+        assessment.carbAllowanceRate = LoopQuantity(unit: rateUnit, doubleValue: carbAllowanceRate)
         assessment.riseRate = riseRate.map { LoopQuantity(unit: rateUnit, doubleValue: $0) }
         assessment.counteractionRate = counteractionRate.map { LoopQuantity(unit: rateUnit, doubleValue: $0) }
         assessment.discrepancy = discrepancy.map { LoopQuantity(unit: glucoseUnit, doubleValue: $0) }
         assessment.hourChange = hourChange.map { LoopQuantity(unit: glucoseUnit, doubleValue: $0) }
         assessment.expectedHourDrop = expectedHourDrop.map { LoopQuantity(unit: glucoseUnit, doubleValue: $0) }
-        // Only at the highest level, which allows at most `maximumCarbsOnBoard`: with carbs on board a rise has a
-        // likelier explanation than a leak, and entering forgotten carbs would otherwise leave the estimate standing
-        // and be dosed for twice. `persisting` drops it again while the level is still held back.
-        if level == .attention, let allowance = carbAllowanceRate, let sensitivity = input.insulinSensitivity,
-           let insulinModel = input.insulinModel, let maxBolus = input.maxBolus {
+        // From the first warning level on, but never with more than `maximumCarbsOnBoard` active: a rise during a meal
+        // has a likelier explanation than a leak, and dynamic absorption is least reliable while carbs are still
+        // absorbing. The carb limit is its own condition here, not a by-product of the level.
+        // `persisting` drops the estimate again while the level is still held back.
+        if level.isWarning, carbsOnBoard <= maximumCarbsOnBoard.doubleValue(for: carbUnit),
+           let sensitivity = input.insulinSensitivity, let insulinModel = input.insulinModel, let maxBolus = input.maxBolus {
             assessment.lostInsulin = LostInsulinEstimator.estimate(
                 counteraction: input.counteraction,
-                carbAllowanceRate: LoopQuantity(unit: rateUnit, doubleValue: allowance),
+                carbEffects: input.carbEffects,
                 latest: latest.date,
                 insulinSensitivity: sensitivity,
                 insulinModel: insulinModel,
@@ -335,7 +332,7 @@ enum InsulinEffectMonitor {
         }
         var result = current
         result.level = min(current.signalLevel, heldLevel)
-        if result.level != .attention {
+        if !result.level.isWarning {
             result.lostInsulin = nil
         }
         return result
@@ -378,19 +375,41 @@ extension InsulinEffectMonitorInput {
             counteraction: output.effects.insulinCounteraction
                 .filter { $0.endDate >= start }
                 .map { Rate(start: $0.startDate, end: $0.endDate, rate: LoopQuantity(unit: .milligramsPerDeciliterPerSecond, doubleValue: $0.mgdlPerSecond)) },
+            // `output.effects.carbs` only reaches back as far as retrospective correction needs, which is shorter than
+            // the lookback, so the effect is recomputed from the same absorption status over the whole window.
+            carbEffects: Self.rates(of: output.effects.carbStatus.dynamicGlucoseEffects(
+                from: start,
+                to: now,
+                carbRatios: input.carbRatio,
+                insulinSensitivitiesMgdlPerUnit: input.sensitivityMgdlPerUnit,
+                absorptionModel: input.carbAbsorptionModel.model
+            )),
             discrepancies: output.effects.retrospectiveGlucoseDiscrepancies
                 .filter { $0.endDate >= start }
                 .map { Change(end: $0.endDate, change: LoopQuantity(unit: .milligramsPerDeciliter, doubleValue: $0.mgdl)) },
             insulinOnBoard: output.activeInsulin.map { LoopQuantity(unit: .internationalUnit, doubleValue: $0) },
             carbsOnBoard: output.activeCarbs.map { LoopQuantity(unit: .gram, doubleValue: $0) },
             insulinSensitivity: input.sensitivityMgdlPerUnit.closestPrior(to: now).map { LoopQuantity(unit: .milligramsPerDeciliterPerInternationalUnit, doubleValue: $0.value) },
-            carbRatio: input.carbRatio.closestPrior(to: now).map { LoopQuantity(unit: .gramsPerUnit, doubleValue: $0.value) },
             deliveries: input.doses
                 .filter { $0.endDate >= start.addingTimeInterval(-LostInsulinEstimator.deliveryWindow) }
                 .map { Delivery(start: $0.startDate, end: $0.endDate, units: LoopQuantity(unit: .internationalUnit, doubleValue: $0.volume)) },
             maxBolus: LoopQuantity(unit: .internationalUnit, doubleValue: input.maxBolus),
             insulinModel: input.recommendationInsulinModel
         )
+    }
+
+    /// A cumulative glucose effect as the rate of each of its intervals.
+    static func rates(of effects: [GlucoseEffect]) -> [Rate] {
+        zip(effects, effects.dropFirst()).compactMap { previous, current in
+            let minutes = current.startDate.timeIntervalSince(previous.startDate).minutes
+            guard minutes > 0 else { return nil }
+            let change = current.quantity.doubleValue(for: .milligramsPerDeciliter) - previous.quantity.doubleValue(for: .milligramsPerDeciliter)
+            return Rate(
+                start: previous.startDate,
+                end: current.startDate,
+                rate: LoopQuantity(unit: .milligramsPerDeciliterPerMinute, doubleValue: change / minutes)
+            )
+        }
     }
 
     /// Sensor readings of the lookback window, chronological; calibrations and manual entries are skipped.

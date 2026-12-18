@@ -17,8 +17,10 @@ struct LostInsulinBookingView: View {
     static let maximumAge: TimeInterval = .hours(6)
 
     let now: Date
-    /// The most insulin that can be booked as lost at a date
-    let maximumUnits: (Date) -> LoopQuantity
+    /// The most insulin that can be booked as lost from a date on; nil while no loop cycle has run yet
+    let maximumUnits: (Date) -> LoopQuantity?
+    /// The doses a leak from that date on could have swallowed, youngest first
+    let candidates: (Date) -> [LostInsulinEntry.Portion]
     let onBook: (LoopQuantity, Date) -> Void
 
     /// Typed in, like the bolus amount
@@ -33,9 +35,16 @@ struct LostInsulinBookingView: View {
         return formatter.numberFormatter
     }()
 
-    init(estimate: LostInsulinEstimate?, now: Date, maximumUnits: @escaping (Date) -> LoopQuantity, onBook: @escaping (LoopQuantity, Date) -> Void) {
+    init(
+        estimate: LostInsulinEstimate?,
+        now: Date,
+        maximumUnits: @escaping (Date) -> LoopQuantity?,
+        candidates: @escaping (Date) -> [LostInsulinEntry.Portion],
+        onBook: @escaping (LoopQuantity, Date) -> Void
+    ) {
         self.now = now
         self.maximumUnits = maximumUnits
+        self.candidates = candidates
         self.onBook = onBook
         let estimated = estimate?.units.doubleValue(for: .internationalUnit)
         _enteredString = State(initialValue: estimated.flatMap { Self.amountFormatter.string(from: $0) } ?? "")
@@ -46,39 +55,59 @@ struct LostInsulinBookingView: View {
         Self.amountFormatter.number(from: enteredString)?.doubleValue ?? 0
     }
 
-    private var maximumAmount: Double {
-        maximumUnits(date).doubleValue(for: .internationalUnit)
+    /// Nil while no loop cycle has run yet, so nothing can be booked.
+    private var maximumAmount: Double? {
+        maximumUnits(date)?.doubleValue(for: .internationalUnit)
     }
 
     private var isMoreThanPossible: Bool {
-        enteredAmount > maximumAmount
+        enteredAmount > (maximumAmount ?? 0)
     }
 
     private func units(_ amount: Double) -> LoopQuantity {
         LoopQuantity(unit: .internationalUnit, doubleValue: amount)
     }
 
+    /// When the oldest insulin that the entered amount would be taken from was delivered.
+    private var drawnFrom: Date? {
+        LostInsulinEstimator.take(enteredAmount, from: candidates(date)).map(\.date).min()
+    }
+
+    private var footer: String {
+        guard let maximumAmount else {
+            return NSLocalizedString("Waiting for the next loop cycle: until it has run, Loop does not know which doses could have been lost.", comment: "Footer of the lost insulin booking screen before the first loop cycle")
+        }
+        return String(
+            format: NSLocalizedString("At most %1$@: never more than what the pod delivered from 3 hours before that time until now, the insulin still active, or the maximum bolus. The amount is taken off those doses, youngest first, so active insulin drops by exactly what they still hold. After booking, the bolus screen opens with Loop's recommendation, which then includes the lost insulin.", comment: "Footer of the lost insulin booking screen (1: largest amount that can be booked)"),
+            LostInsulinEntry.formatted(units(maximumAmount))
+        )
+    }
+
     var body: some View {
         NavigationView {
             List {
-                Section(footer: Text(String(
-                    format: NSLocalizedString("At most %1$@: never more than the insulin still active, what was delivered from 3 hours before then until now, or the maximum bolus. After booking, the bolus screen opens with Loop's recommendation, which then includes the lost insulin.", comment: "Footer of the lost insulin booking screen (1: largest amount that can be booked)"),
-                    LostInsulinEntry.formatted(units(maximumAmount))
-                ))) {
+                Section(footer: Text(footer)) {
                     amountRow
                     DatePicker(
-                        NSLocalizedString("Lost at", comment: "Label of the time the insulin was lost"),
+                        NSLocalizedString("Leaking since", comment: "Label of the time from which insulin was lost"),
                         selection: $date,
                         in: now.addingTimeInterval(-Self.maximumAge)...now,
                         displayedComponents: .hourAndMinute
                     )
-                    if isMoreThanPossible {
+                    if isMoreThanPossible, let maximumAmount {
                         Text(String(
-                            format: NSLocalizedString("More than the %1$@ that can have been lost then.", comment: "Warning on the lost insulin booking screen (1: largest amount that can be booked)"),
+                            format: NSLocalizedString("More than the %1$@ that can have been lost since then.", comment: "Warning on the lost insulin booking screen (1: largest amount that can be booked)"),
                             LostInsulinEntry.formatted(units(maximumAmount))
                         ))
                         .font(.callout)
                         .foregroundColor(.critical)
+                    } else if let drawnFrom, enteredAmount > 0 {
+                        HStack {
+                            Text(NSLocalizedString("Taken off doses since", comment: "Label of the oldest dose a lost insulin booking draws on"))
+                            Spacer()
+                            Text(drawnFrom.formatted(date: .omitted, time: .shortened))
+                                .foregroundColor(.secondary)
+                        }
                     }
                 }
 

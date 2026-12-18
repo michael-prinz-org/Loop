@@ -22,6 +22,7 @@ extension UserDefaults {
         case removedActiveTherapyProfileID = "com.loopkit.Loop.activeTherapyProfileID"
         case insulinEffectMonitorSettings = "com.loopkit.Loop.insulinEffectMonitorSettings"
         case lostInsulinEntries = "com.loopkit.Loop.lostInsulinEntries"
+        case lastLostInsulinNotification = "com.loopkit.Loop.lastLostInsulinNotification"
         case statusChartTimeWindow = "com.loopkit.Loop.statusChartTimeWindow"
         case automationHistory = "com.loopkit.Loop.automationHistory"
         case showsActivityPresets = "com.loopkit.Loop.showsActivityPresets"
@@ -197,6 +198,16 @@ extension UserDefaults {
             } catch {
                 assertionFailure("Unable to encode lost insulin entries")
             }
+        }
+    }
+
+    /// When the user was last told that insulin seems lost, so a restart does not repeat it at once.
+    var lastLostInsulinNotification: Date? {
+        get {
+            object(forKey: Key.lastLostInsulinNotification.rawValue) as? Date
+        }
+        set {
+            set(newValue, forKey: Key.lastLostInsulinNotification.rawValue)
         }
     }
 

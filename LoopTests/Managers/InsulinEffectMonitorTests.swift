@@ -40,16 +40,29 @@ final class InsulinEffectMonitorTests: XCTestCase {
         }
     }
 
-    private func input(readings: [InsulinEffectMonitorInput.Reading], counteraction rate: Double, insulinOnBoard: Double?, carbsOnBoard: Double, discrepancy: Double = 0) -> InsulinEffectMonitorInput {
+    /// 13 five-minute intervals of a constant carb effect ending now, the counterpart of `counteraction`.
+    private func carbEffects(_ rate: Double) -> [InsulinEffectMonitorInput.Rate] {
+        counteraction(rate)
+    }
+
+    /// `carbEffect` defaults to what the carbs would explain if they absorbed evenly over 3 h at 40 mg/dL/U and 10 g/U.
+    private func input(
+        readings: [InsulinEffectMonitorInput.Reading],
+        counteraction rate: Double,
+        insulinOnBoard: Double?,
+        carbsOnBoard: Double,
+        discrepancy: Double = 0,
+        carbEffect: Double? = nil
+    ) -> InsulinEffectMonitorInput {
         InsulinEffectMonitorInput(
             now: now,
             readings: readings,
             counteraction: counteraction(rate),
+            carbEffects: carbEffects(carbEffect ?? (carbsOnBoard * 40 / 10 / 180)),
             discrepancies: [InsulinEffectMonitorInput.Change(end: now, change: mgdl(discrepancy))],
             insulinOnBoard: insulinOnBoard.map { LoopQuantity(unit: .internationalUnit, doubleValue: $0) },
             carbsOnBoard: LoopQuantity(unit: .gram, doubleValue: carbsOnBoard),
-            insulinSensitivity: LoopQuantity(unit: .milligramsPerDeciliterPerInternationalUnit, doubleValue: 40),
-            carbRatio: LoopQuantity(unit: .gramsPerUnit, doubleValue: 10)
+            insulinSensitivity: LoopQuantity(unit: .milligramsPerDeciliterPerInternationalUnit, doubleValue: 40)
         )
     }
 
@@ -249,7 +262,8 @@ final class InsulinEffectMonitorTests: XCTestCase {
         XCTAssertEqual(decoded.minimumInsulinOnBoard.doubleValue(for: .internationalUnit), 1.5)
         XCTAssertEqual(decoded.unexplainedRateThreshold.doubleValue(for: .milligramsPerDeciliterPerMinute), 3)
         XCTAssertEqual(decoded.discrepancyThreshold.doubleValue(for: .milligramsPerDeciliter), 40)
-        XCTAssertEqual(decoded.carbAllowanceDuration.doubleValue(for: .minute), 120)
+        // carbAllowanceMinutes is no longer a setting: the carbs are measured by Loop's own absorption now
+        XCTAssertEqual(decoded.lostInsulinNotificationLevel, .watch)
 
         let roundTripped = try JSONDecoder().decode(InsulinEffectMonitorSettings.self, from: JSONEncoder().encode(decoded))
         XCTAssertEqual(roundTripped, decoded)

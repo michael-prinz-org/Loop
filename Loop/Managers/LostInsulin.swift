@@ -3,10 +3,11 @@
 //  Loop
 //
 //  Insulin that the pod delivered but that never arrived, e.g. through a leaking cannula. The user
-//  books it, or Loop books it automatically from the insulin effect monitor's estimate. Each entry
-//  counts as a negative bolus at the time of the leak, so insulin on board and insulin effects leave
-//  the lost units out and Loop doses for them like for any other missing insulin (ADR 0002).
-//  Booking never contacts the pod (ADR 0001).
+//  books it, or Loop books it automatically from the insulin effect monitor's estimate. Lost insulin
+//  never acted, so each entry is subtracted as negative boluses at the times the insulin was
+//  *delivered*: the negative then cancels the pump's own dose exactly, insulin on board and insulin
+//  effects leave the lost units out, and Loop doses for them like for any other missing insulin
+//  (ADR 0002). Booking never contacts the pod (ADR 0001).
 //
 
 import Foundation
@@ -17,28 +18,50 @@ import LoopKit
 
 /// Insulin the pod delivered that never arrived.
 struct LostInsulinEntry: Hashable, Identifiable {
+    /// A part of the amount, at the time that part was delivered.
+    struct Portion: Hashable, Codable {
+        /// When the pod delivered it
+        var date: Date
+        /// In U, positive
+        var units: Double
+    }
+
     let id: UUID
-    /// When the insulin was lost: the estimated start of the unexplained rise, or the time the user chose.
+    /// When the leak is taken to have started: the start of the unexplained rise, or the time the user chose.
+    /// Only the portions below decide what is subtracted and when.
     var date: Date
-    var units: LoopQuantity
+    /// The amount, split over the doses that delivered it, youngest first.
+    var portions: [Portion]
     /// The pump's insulin at booking, for the insulin model the entry is subtracted with
     var insulinType: InsulinType?
     var isAutomatic: Bool
     var bookedDate: Date
+
+    var units: LoopQuantity {
+        LoopQuantity(unit: .internationalUnit, doubleValue: portions.reduce(0) { $0 + $1.units })
+    }
 }
 
-/// Units are stored as a plain number of U.
+/// Units are stored as plain numbers of U. Entries written before the portions existed carry a single
+/// amount at `date`; they decode as one portion there, which is how they were subtracted.
 extension LostInsulinEntry: Codable {
     private enum CodingKeys: String, CodingKey {
-        case id, date, units, insulinType, isAutomatic, bookedDate
+        case id, date, units, portions, insulinType, isAutomatic, bookedDate
     }
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
+        let date = try container.decode(Date.self, forKey: .date)
+        let portions: [Portion]
+        if let stored = try container.decodeIfPresent([Portion].self, forKey: .portions) {
+            portions = stored
+        } else {
+            portions = [Portion(date: date, units: try container.decode(Double.self, forKey: .units))]
+        }
         self.init(
             id: try container.decode(UUID.self, forKey: .id),
-            date: try container.decode(Date.self, forKey: .date),
-            units: LoopQuantity(unit: .internationalUnit, doubleValue: try container.decode(Double.self, forKey: .units)),
+            date: date,
+            portions: portions,
             insulinType: try container.decodeIfPresent(InsulinType.self, forKey: .insulinType),
             isAutomatic: try container.decode(Bool.self, forKey: .isAutomatic),
             bookedDate: try container.decode(Date.self, forKey: .bookedDate)
@@ -49,6 +72,8 @@ extension LostInsulinEntry: Codable {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(id, forKey: .id)
         try container.encode(date, forKey: .date)
+        try container.encode(portions, forKey: .portions)
+        // For a version that does not know portions yet
         try container.encode(units.doubleValue(for: .internationalUnit), forKey: .units)
         try container.encodeIfPresent(insulinType, forKey: .insulinType)
         try container.encode(isAutomatic, forKey: .isAutomatic)
@@ -59,22 +84,25 @@ extension LostInsulinEntry: Codable {
 extension LostInsulinEntry {
     static let syncIdentifierPrefix = "lost-insulin-"
 
-    /// A negative bolus at `date`: subtracted from the delivered doses, it leaves the lost units out of
-    /// insulin on board and insulin effects.
-    var doseEntry: DoseEntry {
-        let volume = -units.doubleValue(for: .internationalUnit)
-        return DoseEntry(
-            type: .bolus,
-            startDate: date,
-            endDate: date,
-            value: volume,
-            unit: .units,
-            deliveredUnits: volume,
-            syncIdentifier: Self.syncIdentifierPrefix + id.uuidString,
-            insulinType: insulinType,
-            automatic: false,
-            manuallyEntered: true
-        )
+    /// One negative bolus per portion, at the time that portion was delivered. Subtracted from the delivered
+    /// doses, they cancel the lost insulin where it was given, so insulin on board never falls below what the
+    /// remaining doses hold.
+    var doseEntries: [DoseEntry] {
+        portions.enumerated().map { index, portion in
+            let volume = -portion.units
+            return DoseEntry(
+                type: .bolus,
+                startDate: portion.date,
+                endDate: portion.date,
+                value: volume,
+                unit: .units,
+                deliveredUnits: volume,
+                syncIdentifier: "\(Self.syncIdentifierPrefix)\(id.uuidString)-\(index)",
+                insulinType: insulinType,
+                automatic: false,
+                manuallyEntered: true
+            )
+        }
     }
 
     /// "0.85 U"
@@ -119,11 +147,20 @@ final class LostInsulinStore: @unchecked Sendable {
         lock.withLock { cached }
     }
 
-    /// Entries lost from `start` to `end` (to the latest when nil), sorted by date.
+    /// Entries whose leak falls from `start` to `end` (to the latest when nil), sorted by date.
     func entries(from start: Date, to end: Date? = nil) -> [LostInsulinEntry] {
         entries.filter { entry in
             entry.date >= start && (end.map { entry.date <= $0 } ?? true)
         }
+    }
+
+    /// The negative boluses of every entry that fall in the range, oldest first. An entry's portions sit at the
+    /// delivery times, which can lie well before its leak time, so they are selected by their own dates.
+    func doseEntries(from start: Date, to end: Date? = nil) -> [DoseEntry] {
+        entries
+            .flatMap(\.doseEntries)
+            .filter { $0.startDate >= start && (end.map { date in $0.startDate <= date } ?? true) }
+            .sorted { $0.startDate < $1.startDate }
     }
 
     func add(_ entry: LostInsulinEntry, now: Date) {
@@ -156,8 +193,7 @@ final class LostInsulinAdjustedDoseStore: DoseStoreProtocol {
     /// In chronological order by startDate, as DoseStore returns them.
     func getNormalizedDoseEntries(start: Date, end: Date?) async throws -> [DoseEntry] {
         let doses = try await base.getNormalizedDoseEntries(start: start, end: end)
-        let lost = lostInsulin.entries(from: start, to: end).map(\.doseEntry)
-        return Self.merged(doses, lost)
+        return Self.merged(doses, lostInsulin.doseEntries(from: start, to: end))
     }
 
     /// Keeps the order of `doses`, each lost entry after the doses that start no later than it.
@@ -186,31 +222,35 @@ final class LostInsulinAdjustedDoseStore: DoseStoreProtocol {
     var lastAddedPumpData: Date { base.lastAddedPumpData }
 }
 
-/// How much insulin was probably lost, and when.
+/// How much insulin was probably lost, when the leak began, and which doses it is taken from.
 struct LostInsulinEstimate: Equatable {
     /// The start of the unexplained rise
     var date: Date
-    var units: LoopQuantity
+    /// Split over the doses that delivered it, youngest first
+    var portions: [LostInsulinEntry.Portion]
+
+    var units: LoopQuantity {
+        LoopQuantity(unit: .internationalUnit, doubleValue: portions.reduce(0) { $0 + $1.units })
+    }
 }
 
-/// Estimates lost insulin from the rise that neither insulin nor carbs explain.
+/// Estimates lost insulin from the rise that neither insulin nor the entered carbs explain.
 ///
-/// The rise beyond the carb allowance since it began, divided by the insulin sensitivity, is the insulin
-/// whose effect is missing so far. A dose acts gradually, so by now only the part `1 − IOB%` of it would
-/// have shown: dividing by that share gives the whole dose.
+/// The rise beyond what the carbs explain, divided by the insulin sensitivity, is the insulin effect that is
+/// missing so far. That effect is then matched against the insulin actually delivered: each candidate dose would
+/// by now have shown the share `1 − IOB%` of its effect, counted from the moment it was delivered. Starting with
+/// the youngest dose — the one a leak would have swallowed first — doses are taken until their shown shares add
+/// up to the missing effect.
 ///
-/// The loss happens before the rise shows: the missing effect has to grow before it stands out from the
-/// carb allowance. So the estimate dates the loss `detectionLag` before the rise and divides by the share
-/// shown since then, which is the larger share and so the smaller estimate. Dating it at the rise itself
-/// would divide by a share near zero and inflate the estimate many times over.
+/// Nothing is divided by a small share, so measurement noise is not magnified. If even all candidate doses
+/// together cannot account for the missing effect, there is no estimate at all: insulin that was never delivered
+/// cannot be the explanation for the rise.
 enum LostInsulinEstimator {
-    /// How long before the rise shows the insulin is assumed to have been lost. Erring late would inflate the
-    /// estimate, so this is the long end of what the insulin model makes plausible.
-    static let detectionLag: TimeInterval = .minutes(30)
-    /// Below this share of a dose's effect, too little has shown to tell the amount: an estimate would mostly be noise.
-    static let minimumEffectShown = 0.25
-    /// Only insulin delivered from this long before the loss until now can have been lost.
+    /// How far before the rise a dose may have been delivered and still count as possibly lost.
     static let deliveryWindow: TimeInterval = .hours(3)
+    /// A dose that lasts is split into slices this long, each counted at its start. Dating a slice at its start
+    /// rather than its middle subtracts slightly less insulin than was delivered, which is the safe direction.
+    static let sliceDuration: TimeInterval = .minutes(5)
     /// Smaller estimates are not offered.
     static let minimumUnits = LoopQuantity(unit: .internationalUnit, doubleValue: 0.1)
     /// Estimates are rounded down to this step, in U.
@@ -218,14 +258,14 @@ enum LostInsulinEstimator {
 
     /// - Parameters:
     ///   - counteraction: The insulin counteraction of the lookback window.
-    ///   - carbAllowanceRate: How fast the carbs on board may raise glucose.
+    ///   - carbEffects: What the entered carbs explain over the same window.
     ///   - latest: The date of the latest sensor reading.
     ///   - deliveries: The doses of the delivery window and later, lost insulin negative.
     ///   - activeInsulin: The insulin on board, lost insulin already booked deducted. A cap for every estimate.
     ///   - maxBolus: The maximum bolus, a cap for every estimate.
     static func estimate(
         counteraction: [InsulinEffectMonitorInput.Rate],
-        carbAllowanceRate: LoopQuantity,
+        carbEffects: [InsulinEffectMonitorInput.Rate],
         latest: Date,
         insulinSensitivity: LoopQuantity,
         insulinModel: LoopAlgorithm.InsulinModel,
@@ -234,38 +274,53 @@ enum LostInsulinEstimator {
         maxBolus: LoopQuantity,
         now: Date
     ) -> LostInsulinEstimate? {
-        let allowance = carbAllowanceRate.doubleValue(for: .milligramsPerDeciliterPerMinute)
         let sensitivity = insulinSensitivity.doubleValue(for: .milligramsPerDeciliterPerInternationalUnit)
         guard sensitivity > 0 else { return nil }
 
-        // The unexplained rise: from the latest rate back while each one exceeds the carb allowance
+        // The unexplained rise: from the latest rate back while each one exceeds what the carbs explain
         let rates = counteraction.filter { $0.end <= latest }.sorted { $0.end < $1.end }
         guard let last = rates.last, latest.timeIntervalSince(last.end) <= .minutes(10) else { return nil }
         var excess: Double = 0
-        var start: Date?
+        var riseStart: Date?
         for rate in rates.reversed() {
-            let rateExcess = rate.rate.doubleValue(for: .milligramsPerDeciliterPerMinute) - allowance
+            let explained = explainedRate(at: rate, carbEffects: carbEffects)
+            let rateExcess = rate.rate.doubleValue(for: .milligramsPerDeciliterPerMinute) - explained
             guard rateExcess > 0 else { break }
             excess += rateExcess * rate.end.timeIntervalSince(rate.start).minutes
-            start = rate.start
+            riseStart = rate.start
         }
-        guard let start, excess > 0 else { return nil }
+        guard let riseStart, excess > 0 else { return nil }
 
-        // The loss precedes the rise it causes; see `detectionLag`.
-        let leak = start.addingTimeInterval(-detectionLag)
-        let effectShown = 1 - insulinModel.percentEffectRemaining(at: latest.timeIntervalSince(leak))
-        guard effectShown >= minimumEffectShown else { return nil }
+        // The insulin effect that is missing so far, and the doses that could have carried it
+        let missingEffect = excess / sensitivity
+        let candidates = candidatePortions(lostFrom: riseStart, deliveries: deliveries, now: now)
+        guard let covering = portions(covering: missingEffect, from: candidates, insulinModel: insulinModel, now: now) else {
+            // The delivered insulin cannot account for the rise, so a leak is not the explanation.
+            return nil
+        }
 
-        let estimated = excess / sensitivity / effectShown
         let cap = min(
             // Insulin that is no longer on board cannot be made up for now, whatever went missing earlier.
             activeInsulin.doubleValue(for: .internationalUnit),
-            maxBolus.doubleValue(for: .internationalUnit),
-            maximumUnits(lostAt: leak, deliveries: deliveries, now: now).doubleValue(for: .internationalUnit)
+            maxBolus.doubleValue(for: .internationalUnit)
         )
-        let units = roundedDown(min(estimated, cap))
-        guard units >= minimumUnits.doubleValue(for: .internationalUnit) - 1e-9 else { return nil }
-        return LostInsulinEstimate(date: leak, units: LoopQuantity(unit: .internationalUnit, doubleValue: units))
+        let total = roundedDown(min(covering.reduce(0) { $0 + $1.units }, cap))
+        guard total >= minimumUnits.doubleValue(for: .internationalUnit) - 1e-9 else { return nil }
+        return LostInsulinEstimate(date: riseStart, portions: take(total, from: candidates))
+    }
+
+    /// What the entered carbs explain over the interval of `rate`, in mg/dL/min.
+    static func explainedRate(at rate: InsulinEffectMonitorInput.Rate, carbEffects: [InsulinEffectMonitorInput.Rate]) -> Double {
+        let seconds = carbEffects.reduce(0.0) { $0 + overlap(of: $1, with: rate) }
+        guard seconds > 0 else { return 0 }
+        let effect = carbEffects.reduce(0.0) {
+            $0 + $1.rate.doubleValue(for: .milligramsPerDeciliterPerMinute) * overlap(of: $1, with: rate) / 60
+        }
+        return effect * 60 / seconds
+    }
+
+    private static func overlap(of rate: InsulinEffectMonitorInput.Rate, with other: InsulinEffectMonitorInput.Rate) -> TimeInterval {
+        max(0, min(rate.end, other.end).timeIntervalSince(max(rate.start, other.start)))
     }
 
     /// Down to `increment`; a value a rounding error below a step counts as the step.
@@ -273,14 +328,83 @@ enum LostInsulinEstimator {
         (units / increment + 1e-9).rounded(.down) * increment
     }
 
-    /// The most insulin that can have been lost at `date`: delivered from `deliveryWindow` before it until now,
-    /// less what is already booked as lost then. At least 0.
-    static func maximumUnits(lostAt date: Date, deliveries: [InsulinEffectMonitorInput.Delivery], now: Date) -> LoopQuantity {
+    /// The insulin that can have been lost at a leak starting at `date`: everything delivered from `deliveryWindow`
+    /// before it until now, in slices at their delivery times, youngest first, less what is already booked as lost.
+    static func candidatePortions(
+        lostFrom date: Date,
+        deliveries: [InsulinEffectMonitorInput.Delivery],
+        now: Date
+    ) -> [LostInsulinEntry.Portion] {
         let windowStart = date.addingTimeInterval(-deliveryWindow)
-        let units = deliveries.reduce(0) { sum, delivery in
-            sum + delivery.units(from: windowStart, to: now).doubleValue(for: .internationalUnit)
+        var delivered: [LostInsulinEntry.Portion] = []
+        var alreadyBooked: Double = 0
+        for delivery in deliveries {
+            let units = delivery.units.doubleValue(for: .internationalUnit)
+            if units < 0 {
+                alreadyBooked -= delivery.units(from: windowStart, to: now).doubleValue(for: .internationalUnit)
+            } else {
+                delivered.append(contentsOf: delivery.slices(from: windowStart, to: now))
+            }
         }
-        return LoopQuantity(unit: .internationalUnit, doubleValue: max(0, units))
+        // Youngest first: a leak swallows the insulin given since it started before anything older.
+        delivered.sort { $0.date > $1.date }
+        // Loss already booked took the youngest insulin, so what is left to book starts further back.
+        return dropping(alreadyBooked, from: delivered)
+    }
+
+    /// `portions` without their leading `units`, splitting the portion that straddles the cut.
+    static func dropping(_ units: Double, from portions: [LostInsulinEntry.Portion]) -> [LostInsulinEntry.Portion] {
+        guard units > 1e-9 else { return portions }
+        var remaining = units
+        var result: [LostInsulinEntry.Portion] = []
+        for portion in portions {
+            guard remaining > 1e-9 else {
+                result.append(portion)
+                continue
+            }
+            let dropped = min(portion.units, remaining)
+            remaining -= dropped
+            if portion.units - dropped > 1e-9 {
+                result.append(LostInsulinEntry.Portion(date: portion.date, units: portion.units - dropped))
+            }
+        }
+        return result
+    }
+
+    /// The first `units` of `portions`, in their order, splitting the portion that straddles the end.
+    static func take(_ units: Double, from portions: [LostInsulinEntry.Portion]) -> [LostInsulinEntry.Portion] {
+        var remaining = units
+        var result: [LostInsulinEntry.Portion] = []
+        for portion in portions {
+            guard remaining > 1e-9 else { break }
+            let part = min(portion.units, remaining)
+            result.append(LostInsulinEntry.Portion(date: portion.date, units: part))
+            remaining -= part
+        }
+        return result
+    }
+
+    /// The leading portions whose shown effect adds up to `missingEffect` in units, or nil when they cannot reach it.
+    static func portions(
+        covering missingEffect: Double,
+        from candidates: [LostInsulinEntry.Portion],
+        insulinModel: LoopAlgorithm.InsulinModel,
+        now: Date
+    ) -> [LostInsulinEntry.Portion]? {
+        var shown: Double = 0
+        var result: [LostInsulinEntry.Portion] = []
+        for portion in candidates {
+            let share = 1 - insulinModel.percentEffectRemaining(at: now.timeIntervalSince(portion.date))
+            guard share > 0 else { continue }
+            let needed = (missingEffect - shown) / share
+            if needed <= portion.units {
+                result.append(LostInsulinEntry.Portion(date: portion.date, units: max(0, needed)))
+                return result
+            }
+            result.append(portion)
+            shown += portion.units * share
+        }
+        return nil
     }
 }
 
@@ -298,17 +422,46 @@ extension InsulinEffectMonitorInput.Delivery {
         }
         return LoopQuantity(unit: .internationalUnit, doubleValue: part)
     }
+
+    /// The part within the interval, cut into slices of `sliceDuration`, each dated at its start. The slices are
+    /// anchored at the dose's own start, so the same dose always yields the same slices whatever window asks for it.
+    func slices(from start: Date, to end: Date) -> [LostInsulinEntry.Portion] {
+        let total = units.doubleValue(for: .internationalUnit)
+        let duration = self.end.timeIntervalSince(self.start)
+        guard duration > 0 else {
+            guard self.start >= start, self.start <= end, total > 0 else { return [] }
+            return [LostInsulinEntry.Portion(date: self.start, units: total)]
+        }
+        let from = max(start, self.start)
+        let to = min(end, self.end)
+        guard to > from, total > 0 else { return [] }
+        let rate = total / duration
+        var slices: [LostInsulinEntry.Portion] = []
+        var sliceStart = self.start
+        while sliceStart < to {
+            let sliceEnd = min(self.end, sliceStart.addingTimeInterval(LostInsulinEstimator.sliceDuration))
+            let partStart = max(sliceStart, from)
+            let partEnd = min(sliceEnd, to)
+            if partEnd > partStart {
+                slices.append(LostInsulinEntry.Portion(date: partStart, units: rate * partEnd.timeIntervalSince(partStart)))
+            }
+            sliceStart = sliceEnd
+        }
+        return slices
+    }
 }
 
 /// When Loop books lost insulin on its own, and how much.
 enum LostInsulinAutoBooking {
-    /// The units to book now, or nil. Books only at the monitor's highest level (which needs at most 5 g of
-    /// carbs on board), at or above the glucose threshold, within the per-booking and per-period limits, and
-    /// not sooner than the minimum interval after the last booking. Manual bookings count against the limits.
+    /// The units to book now, or nil. Books only while a correction is visibly not working, at or above the glucose
+    /// threshold, within the per-booking and per-period limits, and not sooner than the minimum interval after the
+    /// last booking. Manual bookings count against the limits.
     static func units(for assessment: InsulinEffectAssessment, settings: InsulinEffectMonitorSettings, booked: [LostInsulinEntry], now: Date) -> LoopQuantity? {
         guard settings.isEnabled,
               settings.automaticBookingEnabled,
-              assessment.level == .attention,
+              // The most leak-specific signal there is: insulin is being given and glucose does not come down.
+              // The other combinations also fit an under-bolused meal, where the insulin on board is real.
+              assessment.signals.contains(.correctionNotWorking),
               let estimate = assessment.lostInsulin,
               let glucose = assessment.glucose,
               glucose >= settings.automaticBookingMinimumGlucose else {

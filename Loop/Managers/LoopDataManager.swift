@@ -567,32 +567,34 @@ final class LoopDataManager: ObservableObject {
 
     // MARK: - Lost insulin
 
-    /// A lost insulin notification is repeated at most this often.
+    /// A lost insulin notification is repeated at most this often. Persisted, so a restart does not repeat it at once.
     static let lostInsulinNotificationInterval: TimeInterval = .minutes(30)
-    private var lastLostInsulinNotification: Date?
 
-    /// At the monitor's highest level: books the estimate when automatic booking is on, else notifies the user.
+    /// Books the estimate when automatic booking is on and its conditions are met, and otherwise notifies the user —
+    /// including when a limit kept the automatic booking from happening, because that is when you have to step in.
     /// Neither contacts the pod; an automatic booking's dose follows at the next pod communication (ADR 0001).
     private func handleLostInsulin(_ assessment: InsulinEffectAssessment, settings: InsulinEffectMonitorSettings) {
-        guard settings.isEnabled, assessment.level == .attention, let estimate = assessment.lostInsulin else {
+        guard settings.isEnabled, let estimate = assessment.lostInsulin else {
             return
         }
         let date = now
-        if settings.automaticBookingEnabled {
-            guard let units = LostInsulinAutoBooking.units(for: assessment, settings: settings, booked: lostInsulinStore.entries, now: date) else {
-                return
-            }
+        if settings.automaticBookingEnabled,
+           let units = LostInsulinAutoBooking.units(for: assessment, settings: settings, booked: lostInsulinStore.entries, now: date) {
             Task {
                 guard let booked = await bookLostInsulin(units: units, at: estimate.date, isAutomatic: true) else { return }
                 if settings.automaticBookingNotificationsEnabled {
                     NotificationManager.sendLostInsulinBookedNotification(units: booked.units, lostAt: booked.date)
                 }
             }
-        } else if settings.lostInsulinNotificationsEnabled,
-                  lastLostInsulinNotification.map({ date.timeIntervalSince($0) >= Self.lostInsulinNotificationInterval }) ?? true {
-            lastLostInsulinNotification = date
-            NotificationManager.sendLostInsulinSuggestionNotification(units: estimate.units, lostAt: estimate.date)
+            return
         }
+        guard settings.lostInsulinNotificationsEnabled,
+              assessment.level >= settings.lostInsulinNotificationLevel,
+              UserDefaults.standard.lastLostInsulinNotification.map({ date.timeIntervalSince($0) >= Self.lostInsulinNotificationInterval }) ?? true else {
+            return
+        }
+        UserDefaults.standard.lastLostInsulinNotification = date
+        NotificationManager.sendLostInsulinSuggestionNotification(units: estimate.units, lostAt: estimate.date)
     }
 
     /// Lost from `start` on, oldest first.
@@ -600,37 +602,44 @@ final class LoopDataManager: ObservableObject {
         lostInsulinStore.entries(from: start)
     }
 
-    /// The most insulin that can be booked as lost at `date`: delivered from three hours before it until now, less
-    /// what is already booked then, and at most the maximum bolus.
-    func maximumLostInsulin(at date: Date) -> LoopQuantity {
-        guard let input = displayState.input else {
-            return LoopQuantity(unit: .internationalUnit, doubleValue: 0)
-        }
+    /// The doses a leak starting at `date` could have swallowed, youngest first: everything delivered from three
+    /// hours before it until now, less what is already booked as lost. Empty while no cycle has run yet.
+    func lostInsulinCandidates(lostFrom date: Date) -> [LostInsulinEntry.Portion] {
+        guard let input = displayState.input else { return [] }
         let deliveries = input.doses.map {
             InsulinEffectMonitorInput.Delivery(start: $0.startDate, end: $0.endDate, units: LoopQuantity(unit: .internationalUnit, doubleValue: $0.volume))
         }
-        let delivered = LostInsulinEstimator.maximumUnits(lostAt: date, deliveries: deliveries, now: now)
-        // Insulin that is no longer on board cannot be made up for now, whatever went missing earlier.
-        let onBoard = LoopQuantity(unit: .internationalUnit, doubleValue: max(0, displayState.activeInsulin?.value ?? 0))
-        return min(min(delivered, onBoard), LoopQuantity(unit: .internationalUnit, doubleValue: input.maxBolus))
+        return LostInsulinEstimator.candidatePortions(lostFrom: date, deliveries: deliveries, now: now)
     }
 
-    /// Books lost insulin, capped by `maximumLostInsulin(at:)`, and updates forecast and recommendation.
-    /// Contacts no pod. Returns the entry, or nil when nothing could be booked.
+    /// The most insulin that can be booked as lost from `date` on: what those doses delivered, at most the insulin
+    /// still active, and at most the maximum bolus. Nil while no cycle has run yet, so the screen can say why.
+    func maximumLostInsulin(at date: Date) -> LoopQuantity? {
+        guard let input = displayState.input else { return nil }
+        let delivered = lostInsulinCandidates(lostFrom: date).reduce(0) { $0 + $1.units }
+        // Insulin that is no longer on board cannot be made up for now, whatever went missing earlier.
+        let onBoard = max(0, displayState.activeInsulin?.value ?? 0)
+        return LoopQuantity(unit: .internationalUnit, doubleValue: LostInsulinEstimator.roundedDown(min(delivered, onBoard, input.maxBolus)))
+    }
+
+    /// Books lost insulin, capped by `maximumLostInsulin(at:)` and split over the doses that delivered it, and
+    /// updates forecast and recommendation. Contacts no pod. Returns the entry, or nil when nothing could be booked.
     @discardableResult
     func bookLostInsulin(units: LoopQuantity, at date: Date, isAutomatic: Bool) async -> LostInsulinEntry? {
         let bookedDate = now
         let lostAt = min(date, bookedDate)
-        let cappedUnits = min(units, maximumLostInsulin(at: lostAt))
-        guard cappedUnits.doubleValue(for: .internationalUnit) > 0 else {
-            logger.default("Lost insulin not booked: nothing delivered that could have been lost at %{public}@", String(describing: lostAt))
+        let capped = min(units.doubleValue(for: .internationalUnit),
+                         maximumLostInsulin(at: lostAt)?.doubleValue(for: .internationalUnit) ?? 0)
+        let portions = LostInsulinEstimator.take(capped, from: lostInsulinCandidates(lostFrom: lostAt))
+        guard !portions.isEmpty, capped > 0 else {
+            logger.default("Lost insulin not booked: nothing delivered that could have been lost from %{public}@", String(describing: lostAt))
             return nil
         }
-        let entry = LostInsulinEntry(id: UUID(), date: lostAt, units: cappedUnits, insulinType: deliveryDelegate?.pumpInsulinType,
+        let entry = LostInsulinEntry(id: UUID(), date: lostAt, portions: portions, insulinType: deliveryDelegate?.pumpInsulinType,
                                      isAutomatic: isAutomatic, bookedDate: bookedDate)
         lostInsulinStore.add(entry, now: bookedDate)
-        logger.default("Booked lost insulin: %{public}@ U at %{public}@, automatic: %{public}@",
-                       String(describing: cappedUnits.doubleValue(for: .internationalUnit)), String(describing: lostAt), String(describing: isAutomatic))
+        logger.default("Booked lost insulin: %{public}@ U from %{public}@ over %{public}@ doses, automatic: %{public}@",
+                       String(describing: capped), String(describing: lostAt), String(describing: portions.count), String(describing: isAutomatic))
         await updateDisplayState()
         notify(forChange: .insulin)
         return entry
