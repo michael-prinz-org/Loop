@@ -76,8 +76,9 @@ final class StatisticsViewModel: ObservableObject {
             sum.basal += day.totals.basal
             sum.automaticBolus += day.totals.automaticBolus
             sum.manualBolus += day.totals.manualBolus
+            sum.lost += day.totals.lost
         }
-        return InsulinDeliveryTotals(basal: sum.basal / count, automaticBolus: sum.automaticBolus / count, manualBolus: sum.manualBolus / count)
+        return InsulinDeliveryTotals(basal: sum.basal / count, automaticBolus: sum.automaticBolus / count, manualBolus: sum.manualBolus / count, lost: sum.lost / count)
     }
 
     var cacheDurationDays: Int { Int((cacheDuration / 86400).rounded()) }

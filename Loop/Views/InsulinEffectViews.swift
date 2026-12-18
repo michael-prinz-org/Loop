@@ -51,6 +51,12 @@ struct InsulinEffectDetailView: View {
     @Environment(\.dismissAction) private var dismiss
 
     let assessment: InsulinEffectAssessment
+    /// The most insulin that can be booked as lost at a date
+    var maximumLostInsulin: ((Date) -> LoopQuantity)? = nil
+    /// Books lost insulin (units, lost at); nil hides booking
+    var onBookLostInsulin: ((LoopQuantity, Date) -> Void)? = nil
+
+    @State private var isBookingLostInsulin = false
 
     var body: some View {
         NavigationView {
@@ -64,6 +70,10 @@ struct InsulinEffectDetailView: View {
                             .font(.headline)
                     }
                     .padding(.vertical, 4)
+                }
+
+                if onBookLostInsulin != nil, maximumLostInsulin != nil, UserDefaults.standard.insulinEffectMonitorSettings.isEnabled {
+                    lostInsulinSection
                 }
 
                 if assessment.level.isWarning {
@@ -100,6 +110,34 @@ struct InsulinEffectDetailView: View {
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button(NSLocalizedString("Done", comment: "Button that closes the insulin effect screen"), action: dismiss)
                 }
+            }
+            .sheet(isPresented: $isBookingLostInsulin) {
+                if let maximumLostInsulin, let onBookLostInsulin {
+                    // The presenting screen closes this sheet with the whole insulin effect screen
+                    LostInsulinBookingView(estimate: assessment.lostInsulin, now: Date(), maximumUnits: maximumLostInsulin, onBook: onBookLostInsulin)
+                        .environmentObject(displayGlucosePreference)
+                }
+            }
+        }
+    }
+
+    private var lostInsulinSection: some View {
+        let footer = assessment.lostInsulin == nil
+            ? NSLocalizedString("Insulin that leaked out never arrived. Booking it takes it out of active insulin, so Loop doses for it. Book only what you are sure did not arrive.", comment: "Footer of the lost insulin section without an estimate")
+            : NSLocalizedString("Estimated from the rise that neither insulin nor carbs explain. It cannot tell lost insulin apart from missing carbs, stress or illness. Booking takes it out of active insulin, so Loop doses for it.", comment: "Footer of the lost insulin section with an estimate")
+        return Section(header: Text(NSLocalizedString("Lost Insulin", comment: "Header of the lost insulin section")), footer: Text(footer)) {
+            if let estimate = assessment.lostInsulin {
+                HStack {
+                    Text(NSLocalizedString("Estimated lost", comment: "Label of the lost insulin estimate"))
+                    Spacer()
+                    Text(String(format: NSLocalizedString("%1$@ since %2$@", comment: "Lost insulin estimate (1: amount of insulin, 2: time)"),
+                                LostInsulinEntry.formatted(estimate.units),
+                                estimate.date.formatted(date: .omitted, time: .shortened)))
+                        .foregroundColor(.secondary)
+                }
+            }
+            Button(NSLocalizedString("Book Lost Insulin…", comment: "Button that opens booking of lost insulin")) {
+                isBookingLostInsulin = true
             }
         }
     }
@@ -167,8 +205,47 @@ struct InsulinEffectMonitorSettingsView: View {
                     String(format: NSLocalizedString("%d min", comment: "Duration in minutes (1: number of minutes)"), Int($0))
                 }
                 Button(NSLocalizedString("Reset to Defaults", comment: "Button that resets the insulin effect thresholds")) {
-                    store.settings = InsulinEffectMonitorSettings(isEnabled: store.settings.isEnabled)
+                    // The thresholds above only; the lost insulin settings below stay
+                    let defaults = InsulinEffectMonitorSettings()
+                    store.settings.riseRateThreshold = defaults.riseRateThreshold
+                    store.settings.unexplainedRateThreshold = defaults.unexplainedRateThreshold
+                    store.settings.discrepancyThreshold = defaults.discrepancyThreshold
+                    store.settings.minimumInsulinOnBoard = defaults.minimumInsulinOnBoard
+                    store.settings.carbAllowanceDuration = defaults.carbAllowanceDuration
                 }
+            }
+            .disabled(!store.settings.isEnabled)
+
+            Section(
+                header: Text(NSLocalizedString("Lost Insulin", comment: "Header of the lost insulin section")),
+                footer: Text(NSLocalizedString("At \"Attention\" the monitor estimates how much insulin was lost. Once booked, it is taken out of active insulin and Loop doses for it. The notification opens the insulin effect screen, where you can book it. With automatic booking on, this notification is not sent.", comment: "Footer of the lost insulin notification switch"))
+            ) {
+                Toggle(NSLocalizedString("Notify When Insulin Seems Lost", comment: "Switch for the lost insulin notification"), isOn: $store.settings.lostInsulinNotificationsEnabled)
+                    .disabled(store.settings.automaticBookingEnabled)
+            }
+            .disabled(!store.settings.isEnabled)
+
+            Section(footer: Text(NSLocalizedString("Loop books the estimate on its own at \"Attention\", at or above the glucose threshold and within these limits; manual bookings count against them. The higher dose follows at the next pod communication. A false alarm (carbs not entered, stress, illness, sensor error) leads to extra insulin.", comment: "Footer of the automatic lost insulin booking settings"))) {
+                Toggle(NSLocalizedString("Book Automatically", comment: "Switch for automatic lost insulin booking"), isOn: $store.settings.automaticBookingEnabled)
+                Group {
+                    Toggle(NSLocalizedString("Notify After Booking", comment: "Switch for the notification after an automatic lost insulin booking"), isOn: $store.settings.automaticBookingNotificationsEnabled)
+                    picker(NSLocalizedString("Maximum per booking", comment: "Automatic lost insulin booking limit label"), \.automaticBookingMaximumPerBooking, unit: .internationalUnit, options: stride(from: 0.25, through: 5, by: 0.25).map { $0 }) {
+                        LostInsulinEntry.formatted(LoopQuantity(unit: .internationalUnit, doubleValue: $0))
+                    }
+                    picker(NSLocalizedString("Maximum per period", comment: "Automatic lost insulin booking limit label"), \.automaticBookingMaximumPerPeriod, unit: .internationalUnit, options: stride(from: 0.5, through: 10, by: 0.5).map { $0 }) {
+                        LostInsulinEntry.formatted(LoopQuantity(unit: .internationalUnit, doubleValue: $0))
+                    }
+                    picker(NSLocalizedString("Period", comment: "Automatic lost insulin booking limit label"), \.automaticBookingPeriod, unit: .minute, options: stride(from: 60, through: 360, by: 30).map { $0 }) {
+                        String(format: NSLocalizedString("%d min", comment: "Duration in minutes (1: number of minutes)"), Int($0))
+                    }
+                    picker(NSLocalizedString("Minimum time between bookings", comment: "Automatic lost insulin booking limit label"), \.automaticBookingMinimumInterval, unit: .minute, options: stride(from: 15, through: 120, by: 15).map { $0 }) {
+                        String(format: NSLocalizedString("%d min", comment: "Duration in minutes (1: number of minutes)"), Int($0))
+                    }
+                    picker(NSLocalizedString("Book from glucose", comment: "Automatic lost insulin booking limit label"), \.automaticBookingMinimumGlucose, unit: .milligramsPerDeciliter, options: stride(from: 120, through: 300, by: 10).map { $0 }) {
+                        displayGlucosePreference.format(LoopQuantity(unit: .milligramsPerDeciliter, doubleValue: $0))
+                    }
+                }
+                .disabled(!store.settings.automaticBookingEnabled)
             }
             .disabled(!store.settings.isEnabled)
         }

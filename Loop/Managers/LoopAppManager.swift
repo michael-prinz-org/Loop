@@ -980,7 +980,9 @@ extension LoopAppManager: UNUserNotificationCenterDelegate {
              LoopNotificationCategory.remoteCarbs.rawValue,
              LoopNotificationCategory.remoteCarbsFailure.rawValue,
              LoopNotificationCategory.missedMeal.rawValue,
-             LoopNotificationCategory.requiredUpdate.rawValue:
+             LoopNotificationCategory.requiredUpdate.rawValue,
+             NotificationManager.lostInsulinSuggestionIdentifier,
+             NotificationManager.lostInsulinBookedIdentifier:
             completionHandler([.badge, .sound, .list, .banner])
         default:
             // For all others, banners are not to be displayed while in the foreground
@@ -1014,6 +1016,16 @@ extension LoopAppManager: UNUserNotificationCenterDelegate {
 
         case UNNotificationDefaultActionIdentifier:
             analyticsServicesManager.didOpenFromNotification()
+            switch response.notification.request.identifier {
+            case NotificationManager.lostInsulinSuggestionIdentifier:
+                statusTableViewController?.presentInsulinEffectDetail()
+                return
+            case NotificationManager.lostInsulinBookedIdentifier:
+                statusTableViewController?.presentBolusScreen()
+                return
+            default:
+                break
+            }
             guard response.notification.request.identifier == LoopNotificationCategory.missedMeal.rawValue else {
                 break
             }

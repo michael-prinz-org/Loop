@@ -166,6 +166,11 @@ struct StatisticsView: View {
                        goal: average.map { average in
                            String(format: NSLocalizedString("%1$@ · %2$@ automatic", comment: "Caption for average daily bolus (1: percent of total, 2: automatic bolus units)"), percent(average.bolus, of: average.total), units(average.automaticBolus))
                        } ?? "–")
+                if let average, average.lost > 0 {
+                    metric(NSLocalizedString("Arrived", comment: "Average daily insulin after lost insulin metric title"),
+                           value: units(average.net),
+                           goal: String(format: NSLocalizedString("Delivered less %@ lost", comment: "Caption for average daily insulin after lost insulin (1: lost insulin units per day)"), units(average.lost)))
+                }
             }
             .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
             .listRowBackground(Color.clear)

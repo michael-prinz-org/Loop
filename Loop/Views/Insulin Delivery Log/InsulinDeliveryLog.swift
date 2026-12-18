@@ -128,6 +128,17 @@ struct InsulinDeliveryLog: View {
                         }
                         .opacity(0)
                     }
+
+                    if case let .lostInsulin(entry) = event.type {
+                        NavigationLink {
+                            LostInsulinEntryDetailView(entry: entry) { entry in
+                                await viewModel.deleteLostInsulin(entry)
+                            }
+                        } label: {
+                            EmptyView()
+                        }
+                        .opacity(0)
+                    }
                 }
             }
         }

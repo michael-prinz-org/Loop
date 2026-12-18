@@ -43405,6 +43405,438 @@
           }
         }
       }
+    },
+    "%@ U" : {
+      "comment" : "An amount of insulin (1: number of units)",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ IE"
+          }
+        }
+      }
+    },
+    "Insulin Seems Lost" : {
+      "comment" : "The notification title when the insulin effect monitor suspects lost insulin",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Insulin scheint verloren"
+          }
+        }
+      }
+    },
+    "Glucose rises although insulin should lower it, e.g. a leaking pod. About %1$@ seem lost since %2$@. Tap to book it." : {
+      "comment" : "The notification body when the insulin effect monitor suspects lost insulin (1: amount of insulin, 2: time)",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Der Glukosewert steigt, obwohl Insulin ihn senken sollte, z. B. durch einen undichten Pod. Seit %2$@ scheinen etwa %1$@ verloren. Zum Buchen tippen."
+          }
+        }
+      }
+    },
+    "Lost Insulin Booked" : {
+      "comment" : "The notification title after lost insulin was booked automatically",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Verlorenes Insulin gebucht"
+          }
+        }
+      }
+    },
+    "%1$@ booked as lost since %2$@. Loop raises insulin at the next pod communication. Tap to bolus now." : {
+      "comment" : "The notification body after lost insulin was booked automatically (1: amount of insulin, 2: time)",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ seit %2$@ als verloren gebucht. Loop erhöht das Insulin bei der nächsten Pod-Kommunikation. Für einen Bolus jetzt tippen."
+          }
+        }
+      }
+    },
+    "Insulin that leaked out never arrived. Booking it takes it out of active insulin, so Loop doses for it. Book only what you are sure did not arrive." : {
+      "comment" : "Footer of the lost insulin section without an estimate",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ausgelaufenes Insulin ist nie angekommen. Gebucht wird es aus dem aktiven Insulin genommen, und Loop dosiert dafür nach. Buche nur, was sicher nicht angekommen ist."
+          }
+        }
+      }
+    },
+    "Estimated from the rise that neither insulin nor carbs explain. It cannot tell lost insulin apart from missing carbs, stress or illness. Booking takes it out of active insulin, so Loop doses for it." : {
+      "comment" : "Footer of the lost insulin section with an estimate",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Geschätzt aus dem Anstieg, den weder Insulin noch KH erklären. Verlorenes Insulin lässt sich so nicht von fehlenden KH, Stress oder Krankheit unterscheiden. Gebucht wird es aus dem aktiven Insulin genommen, und Loop dosiert dafür nach."
+          }
+        }
+      }
+    },
+    "Lost Insulin" : {
+      "comment" : "Header of the lost insulin section",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Verlorenes Insulin"
+          }
+        }
+      }
+    },
+    "Estimated lost" : {
+      "comment" : "Label of the lost insulin estimate",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Geschätzt verloren"
+          }
+        }
+      }
+    },
+    "%1$@ since %2$@" : {
+      "comment" : "Lost insulin estimate (1: amount of insulin, 2: time)",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ seit %2$@"
+          }
+        }
+      }
+    },
+    "Book Lost Insulin…" : {
+      "comment" : "Button that opens booking of lost insulin",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Verlorenes Insulin buchen…"
+          }
+        }
+      }
+    },
+    "At \"Attention\" the monitor estimates how much insulin was lost. Once booked, it is taken out of active insulin and Loop doses for it. The notification opens the insulin effect screen, where you can book it. With automatic booking on, this notification is not sent." : {
+      "comment" : "Footer of the lost insulin notification switch",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bei „Achtung“ schätzt der Monitor, wie viel Insulin verloren ging. Gebucht wird es aus dem aktiven Insulin genommen, und Loop dosiert dafür nach. Die Mitteilung öffnet die Insulinwirkung, wo du es buchen kannst. Bei automatischem Buchen wird sie nicht gesendet."
+          }
+        }
+      }
+    },
+    "Notify When Insulin Seems Lost" : {
+      "comment" : "Switch for the lost insulin notification",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mitteilung bei verlorenem Insulin"
+          }
+        }
+      }
+    },
+    "Loop books the estimate on its own at \"Attention\", at or above the glucose threshold and within these limits; manual bookings count against them. The higher dose follows at the next pod communication. A false alarm (carbs not entered, stress, illness, sensor error) leads to extra insulin." : {
+      "comment" : "Footer of the automatic lost insulin booking settings",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Loop bucht die Schätzung bei „Achtung“ selbst, ab der Glukoseschwelle und innerhalb dieser Grenzen; manuelle Buchungen zählen mit. Die höhere Dosis folgt bei der nächsten Pod-Kommunikation. Ein Fehlalarm (nicht eingegebene KH, Stress, Krankheit, Sensorfehler) führt zu zusätzlichem Insulin."
+          }
+        }
+      }
+    },
+    "Book Automatically" : {
+      "comment" : "Switch for automatic lost insulin booking",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Automatisch buchen"
+          }
+        }
+      }
+    },
+    "Notify After Booking" : {
+      "comment" : "Switch for the notification after an automatic lost insulin booking",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mitteilung nach dem Buchen"
+          }
+        }
+      }
+    },
+    "Maximum per booking" : {
+      "comment" : "Automatic lost insulin booking limit label",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Höchstens pro Buchung"
+          }
+        }
+      }
+    },
+    "Maximum per period" : {
+      "comment" : "Automatic lost insulin booking limit label",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Höchstens pro Zeitraum"
+          }
+        }
+      }
+    },
+    "Period" : {
+      "comment" : "Automatic lost insulin booking limit label",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zeitraum"
+          }
+        }
+      }
+    },
+    "Minimum time between bookings" : {
+      "comment" : "Automatic lost insulin booking limit label",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mindestabstand zwischen Buchungen"
+          }
+        }
+      }
+    },
+    "Book from glucose" : {
+      "comment" : "Automatic lost insulin booking limit label",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Buchen ab Glukose"
+          }
+        }
+      }
+    },
+    "At most %1$@: what was delivered from 3 hours before then until now, and no more than the maximum bolus. After booking, the bolus screen opens with Loop's recommendation, which then includes the lost insulin." : {
+      "comment" : "Footer of the lost insulin booking screen (1: largest amount that can be booked)",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Höchstens %1$@: was von 3 Stunden davor bis jetzt abgegeben wurde, und nicht mehr als der maximale Bolus. Nach dem Buchen öffnet sich der Bolus-Bildschirm mit Loops Empfehlung, die das verlorene Insulin dann enthält."
+          }
+        }
+      }
+    },
+    "Amount" : {
+      "comment" : "Label of the lost insulin amount",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Menge"
+          }
+        }
+      }
+    },
+    "Lost at" : {
+      "comment" : "Label of the time the insulin was lost",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Verloren um"
+          }
+        }
+      }
+    },
+    "Book and Open Bolus" : {
+      "comment" : "Button that books lost insulin and opens the bolus screen",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Buchen und Bolus öffnen"
+          }
+        }
+      }
+    },
+    "Delivered by the pod but never arrived. Loop leaves it out of active insulin. Deleting it counts the insulin as active again." : {
+      "comment" : "Footer of a lost insulin entry",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vom Pod abgegeben, aber nie angekommen. Loop zählt es nicht zum aktiven Insulin. Nach dem Löschen zählt das Insulin wieder als aktiv."
+          }
+        }
+      }
+    },
+    "Booked" : {
+      "comment" : "Label of the time lost insulin was booked",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gebucht"
+          }
+        }
+      }
+    },
+    "Booked by" : {
+      "comment" : "Label of who booked lost insulin",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gebucht von"
+          }
+        }
+      }
+    },
+    "Automatic booking" : {
+      "comment" : "Lost insulin booked automatically",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Automatische Buchung"
+          }
+        }
+      }
+    },
+    "You" : {
+      "comment" : "Lost insulin booked by the user",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dir"
+          }
+        }
+      }
+    },
+    "Delete Lost Insulin" : {
+      "comment" : "Button that deletes a lost insulin entry",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Verlorenes Insulin löschen"
+          }
+        }
+      }
+    },
+    "Delete Lost Insulin?" : {
+      "comment" : "Title of the confirmation to delete a lost insulin entry",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Verlorenes Insulin löschen?"
+          }
+        }
+      }
+    },
+    "Lost Insulin: %@" : {
+      "comment" : "Insulin delivery log title of lost insulin (1: amount of insulin)",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Verlorenes Insulin: %@"
+          }
+        }
+      }
+    },
+    "Booked by you" : {
+      "comment" : "Insulin delivery log subtitle of lost insulin booked by the user",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Von dir gebucht"
+          }
+        }
+      }
+    },
+    "Arrived" : {
+      "comment" : "Average daily insulin after lost insulin metric title",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Angekommen"
+          }
+        }
+      }
+    },
+    "Delivered less %@ lost" : {
+      "comment" : "Caption for average daily insulin after lost insulin (1: lost insulin units per day)",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Abgegeben, abzüglich %@ verloren"
+          }
+        }
+      }
     }
   },
   "version" : "1.1"

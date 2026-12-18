@@ -54,7 +54,7 @@ extension LoopDataManager: TherapyOptimizerDataSource {
     /// optimizer estimates the schedule itself. Reads only stored data; no pod communication.
     func therapyOptimizerData(start: Date, end: Date) async throws -> TherapyOptimizerChunkData {
         var dosesStart = start.addingTimeInterval(-InsulinMath.defaultInsulinActivityDuration)
-        let doses = try await doseStore.getNormalizedDoseEntries(start: dosesStart, end: end)
+        let doses = try await doseStoreWithLostInsulin.getNormalizedDoseEntries(start: dosesStart, end: end)
         dosesStart = doses.map { $0.startDate }.min() ?? dosesStart
 
         let carbEntriesStart = start.addingTimeInterval(-CarbMath.maximumAbsorptionTimeInterval)

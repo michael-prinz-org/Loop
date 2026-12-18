@@ -689,7 +689,7 @@ final class StatusTableViewController: LoopChartsTableViewController {
         }
 
         if currentContext.contains(.insulin) {
-            doseEntries = try? await loopManager.doseStore.getNormalizedDoseEntries(start: startDate, end: nil)
+            doseEntries = try? await loopManager.doseStoreWithLostInsulin.getNormalizedDoseEntries(start: startDate, end: nil)
             iobValues = loopManager.iobValues.filterDateRange(startDate, nil)
             totalDelivery = await loopManager.totalDeliveredToday()?.value
         }
@@ -1769,8 +1769,21 @@ final class StatusTableViewController: LoopChartsTableViewController {
         }
     }
 
-    private func presentInsulinEffectDetail() {
-        let detailView = InsulinEffectDetailView(assessment: insulinEffectAssessment)
+    /// After booking lost insulin, the bolus screen opens with Loop's recommendation, which now includes it.
+    func presentInsulinEffectDetail() {
+        let loopManager: LoopDataManager = self.loopManager
+        let detailView = InsulinEffectDetailView(
+            assessment: loopManager.insulinEffectAssessment,
+            maximumLostInsulin: { loopManager.maximumLostInsulin(at: $0) },
+            onBookLostInsulin: { [weak self] units, date in
+                self?.dismiss(animated: true) {
+                    Task { @MainActor in
+                        guard await loopManager.bookLostInsulin(units: units, at: date, isAutomatic: false) != nil else { return }
+                        self?.presentBolusScreen()
+                    }
+                }
+            }
+        )
             .environmentObject(deviceManager.displayGlucosePreference)
         let hostingController = DismissibleHostingController(content: detailView, isModalInPresentation: false, onDisappear: { [weak self] in
             self?.refreshContext.update(with: .status)
@@ -2300,7 +2313,7 @@ final class StatusTableViewController: LoopChartsTableViewController {
             } else {
                 rotateTimer?.invalidate()
                 rotateTimer = Timer.scheduledTimer(withTimeInterval: rotateTimerTimeout, repeats: false) { [weak self] _ in
-                    Task { @MainActor [weak self] in
+                    Task { @MainActor in
                         self?.rotateCount = 0
                         self?.rotateTimer?.invalidate()
                         self?.rotateTimer = nil

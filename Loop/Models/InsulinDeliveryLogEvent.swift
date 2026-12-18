@@ -60,6 +60,9 @@ struct InsulinDeliveryLogEvent: Hashable, Identifiable {
         }
         
         case preset(PresetEventType, icon: PresetSymbol?, name: String)
+
+        /// Delivered but never arrived (`LostInsulin.swift`)
+        case lostInsulin(LostInsulinEntry)
     }
     
     let id: String

@@ -3,7 +3,8 @@
 //  Loop
 //
 //  Flags glucose rising although insulin should be lowering it (e.g. a leaking cannula).
-//  Display-only: nothing in here changes dosing.
+//  Nothing in here changes dosing. At a warning level it estimates lost insulin, which changes dosing
+//  only once the user or the automatic booking books it (LostInsulin.swift).
 //
 
 import Foundation
@@ -22,6 +23,23 @@ struct InsulinEffectMonitorSettings: Equatable {
     var discrepancyThreshold = LoopQuantity(unit: .milligramsPerDeciliter, doubleValue: 30)
     /// Carbs on board are allowed to raise glucose as if all were absorbed within this time.
     var carbAllowanceDuration = LoopQuantity(unit: .minute, doubleValue: 180)
+
+    // Lost insulin (`LostInsulin.swift`). Booking it changes dosing; the monitor itself does not.
+
+    /// Notify when insulin seems lost and booking is left to the user.
+    var lostInsulinNotificationsEnabled = true
+    /// Book the estimated lost insulin without asking, within the limits below.
+    var automaticBookingEnabled = false
+    /// Notify after each automatic booking.
+    var automaticBookingNotificationsEnabled = true
+    var automaticBookingMaximumPerBooking = LoopQuantity(unit: .internationalUnit, doubleValue: 1.5)
+    /// Booked within `automaticBookingPeriod`, manual bookings included.
+    var automaticBookingMaximumPerPeriod = LoopQuantity(unit: .internationalUnit, doubleValue: 3)
+    var automaticBookingPeriod = LoopQuantity(unit: .minute, doubleValue: 180)
+    /// Since the last booking, manual or automatic.
+    var automaticBookingMinimumInterval = LoopQuantity(unit: .minute, doubleValue: 30)
+    /// Glucose at or above which Loop books on its own.
+    var automaticBookingMinimumGlucose = LoopQuantity(unit: .milligramsPerDeciliter, doubleValue: 180)
 }
 
 /// Stored as plain numbers in fixed units, under the keys of earlier versions, so saved settings carry over.
@@ -33,6 +51,14 @@ extension InsulinEffectMonitorSettings: Codable {
         case unexplainedRateThreshold
         case discrepancyThreshold
         case carbAllowanceDuration = "carbAllowanceMinutes"
+        case lostInsulinNotificationsEnabled
+        case automaticBookingEnabled
+        case automaticBookingNotificationsEnabled
+        case automaticBookingMaximumPerBooking
+        case automaticBookingMaximumPerPeriod
+        case automaticBookingPeriod = "automaticBookingPeriodMinutes"
+        case automaticBookingMinimumInterval = "automaticBookingMinimumIntervalMinutes"
+        case automaticBookingMinimumGlucose
     }
 
     private static let storedUnits: [CodingKeys: LoopUnit] = [
@@ -41,6 +67,11 @@ extension InsulinEffectMonitorSettings: Codable {
         .unexplainedRateThreshold: .milligramsPerDeciliterPerMinute,
         .discrepancyThreshold: .milligramsPerDeciliter,
         .carbAllowanceDuration: .minute,
+        .automaticBookingMaximumPerBooking: .internationalUnit,
+        .automaticBookingMaximumPerPeriod: .internationalUnit,
+        .automaticBookingPeriod: .minute,
+        .automaticBookingMinimumInterval: .minute,
+        .automaticBookingMinimumGlucose: .milligramsPerDeciliter,
     ]
 
     init(from decoder: Decoder) throws {
@@ -58,7 +89,15 @@ extension InsulinEffectMonitorSettings: Codable {
             minimumInsulinOnBoard: try quantity(.minimumInsulinOnBoard, defaults.minimumInsulinOnBoard),
             unexplainedRateThreshold: try quantity(.unexplainedRateThreshold, defaults.unexplainedRateThreshold),
             discrepancyThreshold: try quantity(.discrepancyThreshold, defaults.discrepancyThreshold),
-            carbAllowanceDuration: try quantity(.carbAllowanceDuration, defaults.carbAllowanceDuration)
+            carbAllowanceDuration: try quantity(.carbAllowanceDuration, defaults.carbAllowanceDuration),
+            lostInsulinNotificationsEnabled: try container.decodeIfPresent(Bool.self, forKey: .lostInsulinNotificationsEnabled) ?? defaults.lostInsulinNotificationsEnabled,
+            automaticBookingEnabled: try container.decodeIfPresent(Bool.self, forKey: .automaticBookingEnabled) ?? defaults.automaticBookingEnabled,
+            automaticBookingNotificationsEnabled: try container.decodeIfPresent(Bool.self, forKey: .automaticBookingNotificationsEnabled) ?? defaults.automaticBookingNotificationsEnabled,
+            automaticBookingMaximumPerBooking: try quantity(.automaticBookingMaximumPerBooking, defaults.automaticBookingMaximumPerBooking),
+            automaticBookingMaximumPerPeriod: try quantity(.automaticBookingMaximumPerPeriod, defaults.automaticBookingMaximumPerPeriod),
+            automaticBookingPeriod: try quantity(.automaticBookingPeriod, defaults.automaticBookingPeriod),
+            automaticBookingMinimumInterval: try quantity(.automaticBookingMinimumInterval, defaults.automaticBookingMinimumInterval),
+            automaticBookingMinimumGlucose: try quantity(.automaticBookingMinimumGlucose, defaults.automaticBookingMinimumGlucose)
         )
     }
 
@@ -74,6 +113,14 @@ extension InsulinEffectMonitorSettings: Codable {
         try encode(unexplainedRateThreshold, .unexplainedRateThreshold)
         try encode(discrepancyThreshold, .discrepancyThreshold)
         try encode(carbAllowanceDuration, .carbAllowanceDuration)
+        try container.encode(lostInsulinNotificationsEnabled, forKey: .lostInsulinNotificationsEnabled)
+        try container.encode(automaticBookingEnabled, forKey: .automaticBookingEnabled)
+        try container.encode(automaticBookingNotificationsEnabled, forKey: .automaticBookingNotificationsEnabled)
+        try encode(automaticBookingMaximumPerBooking, .automaticBookingMaximumPerBooking)
+        try encode(automaticBookingMaximumPerPeriod, .automaticBookingMaximumPerPeriod)
+        try encode(automaticBookingPeriod, .automaticBookingPeriod)
+        try encode(automaticBookingMinimumInterval, .automaticBookingMinimumInterval)
+        try encode(automaticBookingMinimumGlucose, .automaticBookingMinimumGlucose)
     }
 }
 
@@ -108,6 +155,18 @@ struct InsulinEffectMonitorInput {
     var insulinSensitivity: LoopQuantity?
     /// g/U
     var carbRatio: LoopQuantity?
+
+    /// Insulin delivered, lost insulin negative
+    struct Delivery {
+        let start: Date
+        let end: Date
+        let units: LoopQuantity
+    }
+
+    // For the lost insulin estimate
+    var deliveries: [Delivery] = []
+    var maxBolus: LoopQuantity?
+    var insulinModel: LoopAlgorithm.InsulinModel?
 }
 
 struct InsulinEffectAssessment: Equatable {
@@ -134,6 +193,8 @@ struct InsulinEffectAssessment: Equatable {
     var expectedHourDrop: LoopQuantity?
     var insulinOnBoard: LoopQuantity?
     var carbsOnBoard: LoopQuantity?
+    /// Set only at a warning level
+    var lostInsulin: LostInsulinEstimate?
 
     static func unknown(at date: Date) -> InsulinEffectAssessment {
         InsulinEffectAssessment(level: .unknown, signalLevel: .unknown, date: date)
@@ -238,6 +299,19 @@ enum InsulinEffectMonitor {
         assessment.discrepancy = discrepancy.map { LoopQuantity(unit: glucoseUnit, doubleValue: $0) }
         assessment.hourChange = hourChange.map { LoopQuantity(unit: glucoseUnit, doubleValue: $0) }
         assessment.expectedHourDrop = expectedHourDrop.map { LoopQuantity(unit: glucoseUnit, doubleValue: $0) }
+        if level.isWarning, let allowance = carbAllowanceRate, let sensitivity = input.insulinSensitivity,
+           let insulinModel = input.insulinModel, let maxBolus = input.maxBolus {
+            assessment.lostInsulin = LostInsulinEstimator.estimate(
+                counteraction: input.counteraction,
+                carbAllowanceRate: LoopQuantity(unit: rateUnit, doubleValue: allowance),
+                latest: latest.date,
+                insulinSensitivity: sensitivity,
+                insulinModel: insulinModel,
+                deliveries: input.deliveries,
+                maxBolus: maxBolus,
+                now: input.now
+            )
+        }
         return assessment
     }
 
@@ -299,7 +373,12 @@ extension InsulinEffectMonitorInput {
             insulinOnBoard: output.activeInsulin.map { LoopQuantity(unit: .internationalUnit, doubleValue: $0) },
             carbsOnBoard: output.activeCarbs.map { LoopQuantity(unit: .gram, doubleValue: $0) },
             insulinSensitivity: input.sensitivityMgdlPerUnit.closestPrior(to: now).map { LoopQuantity(unit: .milligramsPerDeciliterPerInternationalUnit, doubleValue: $0.value) },
-            carbRatio: input.carbRatio.closestPrior(to: now).map { LoopQuantity(unit: .gramsPerUnit, doubleValue: $0.value) }
+            carbRatio: input.carbRatio.closestPrior(to: now).map { LoopQuantity(unit: .gramsPerUnit, doubleValue: $0.value) },
+            deliveries: input.doses
+                .filter { $0.endDate >= start.addingTimeInterval(-LostInsulinEstimator.deliveryWindow) }
+                .map { Delivery(start: $0.startDate, end: $0.endDate, units: LoopQuantity(unit: .internationalUnit, doubleValue: $0.volume)) },
+            maxBolus: LoopQuantity(unit: .internationalUnit, doubleValue: input.maxBolus),
+            insulinModel: input.recommendationInsulinModel
         )
     }
 

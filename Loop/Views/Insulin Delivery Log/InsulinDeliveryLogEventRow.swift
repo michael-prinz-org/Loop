@@ -92,6 +92,12 @@ struct InsulinDeliveryLogEventRow: View {
                 .renderingMode(.template)
                 .foregroundStyle(Color.presets)
                 .frame(width: 24, height: 24)
+        case .lostInsulin:
+            Image(systemName: "drop.triangle.fill")
+                .resizable()
+                .scaledToFit()
+                .foregroundStyle(Color.orange)
+                .frame(width: 24, height: 24)
         }
     }
 
@@ -368,6 +374,24 @@ struct InsulinDeliveryLogEventRow: View {
                         .foregroundStyle(.secondary)
                 }
             }
+        case .lostInsulin(let entry):
+            HStack(spacing: 0) {
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(String(format: NSLocalizedString("Lost Insulin: %@", comment: "Insulin delivery log title of lost insulin (1: amount of insulin)"), "\u{2212}" + LostInsulinEntry.formatted(entry.units)))
+
+                    Text(entry.isAutomatic
+                         ? NSLocalizedString("Automatic booking", comment: "Lost insulin booked automatically")
+                         : NSLocalizedString("Booked by you", comment: "Insulin delivery log subtitle of lost insulin booked by the user"))
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+
+                Spacer()
+
+                Text(event.date.formatted(date: .omitted, time: .shortened))
+                    .font(.system(size: dateFontSize))
+                    .foregroundStyle(.secondary)
+            }
         }
     }
     
@@ -400,7 +424,7 @@ struct InsulinDeliveryLogEventRow: View {
                     }
                 }
             }
-        case .pumpEvent(.insulin, _), .automation:
+        case .pumpEvent(.insulin, _), .automation, .lostInsulin:
             EmptyView()
         case .preset(_, let icon, let name):
             VStack(alignment: .leading, spacing: 8) {

@@ -79,7 +79,8 @@ class InsulinDeliveryLogViewModel {
                             .pumpEvent(.insulin, _),
                             .pumpEvent(.bolus(.correction, _, _), _),
                             .pumpEvent(.bolus(.meal, _, _), _),
-                            .pumpEvent(.bolus(.external, _, _), _):
+                            .pumpEvent(.bolus(.external, _, _), _),
+                            .lostInsulin:
                         return true
                     default:
                         return false
@@ -166,6 +167,18 @@ class InsulinDeliveryLogViewModel {
         }
     }
 
+    func deleteLostInsulin(_ entry: LostInsulinEntry) async {
+        await loopDataManager.deleteLostInsulin(entry)
+        await fetchData()
+    }
+
+    /// Lost insulin is not a pump record: it comes from its own store, so the log shows it alongside the doses.
+    private func handleLostInsulinEvents(since startDate: Date, _ events: inout [InsulinDeliveryLogEvent]) {
+        for entry in loopDataManager.lostInsulinEntries(since: startDate) {
+            events.append(InsulinDeliveryLogEvent(id: LostInsulinEntry.syncIdentifierPrefix + entry.id.uuidString, type: .lostInsulin(entry), date: entry.date))
+        }
+    }
+
     func fetchData() async {
         if case let .fetched(data) = state {
             state = .refreshing(data)
@@ -186,6 +199,7 @@ class InsulinDeliveryLogViewModel {
         handleDoseEvents(doses: doses, decisions: decisions, fetchedDate: fetchedDate, events: &events)
         handleAutomationEvents(&events)
         handlePresetEvents(startDate: startDate, &events)
+        handleLostInsulinEvents(since: startDate, &events)
         
         // update the state of delivery log with the fetched & mapped data
         state = .fetched(

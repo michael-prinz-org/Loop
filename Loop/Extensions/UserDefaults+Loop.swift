@@ -21,6 +21,7 @@ extension UserDefaults {
         case removedTherapyProfiles = "com.loopkit.Loop.therapyProfiles"
         case removedActiveTherapyProfileID = "com.loopkit.Loop.activeTherapyProfileID"
         case insulinEffectMonitorSettings = "com.loopkit.Loop.insulinEffectMonitorSettings"
+        case lostInsulinEntries = "com.loopkit.Loop.lostInsulinEntries"
         case statusChartTimeWindow = "com.loopkit.Loop.statusChartTimeWindow"
         case automationHistory = "com.loopkit.Loop.automationHistory"
         case showsActivityPresets = "com.loopkit.Loop.showsActivityPresets"
@@ -177,6 +178,24 @@ extension UserDefaults {
                 set(data, forKey: Key.insulinEffectMonitorSettings.rawValue)
             } catch {
                 assertionFailure("Unable to encode insulin effect monitor settings")
+            }
+        }
+    }
+
+    /// Insulin delivered that never arrived, booked from the insulin effect monitor (`LostInsulinStore`).
+    var lostInsulinEntries: [LostInsulinEntry] {
+        get {
+            guard let data = object(forKey: Key.lostInsulinEntries.rawValue) as? Data else {
+                return []
+            }
+            return (try? JSONDecoder().decode([LostInsulinEntry].self, from: data)) ?? []
+        }
+        set {
+            do {
+                let data = try JSONEncoder().encode(newValue)
+                set(data, forKey: Key.lostInsulinEntries.rawValue)
+            } catch {
+                assertionFailure("Unable to encode lost insulin entries")
             }
         }
     }

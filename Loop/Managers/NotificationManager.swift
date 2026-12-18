@@ -282,6 +282,40 @@ extension NotificationManager {
         }
     }
     
+    /// Lost insulin suspected, booking left to the user. Tapping opens the insulin effect screen.
+    nonisolated static let lostInsulinSuggestionIdentifier = "lostInsulinSuggestion"
+    /// Lost insulin booked automatically. Tapping opens the bolus screen.
+    nonisolated static let lostInsulinBookedIdentifier = "lostInsulinBooked"
+
+    static func sendLostInsulinSuggestionNotification(units: LoopQuantity, lostAt date: Date) {
+        let notification = UNMutableNotificationContent()
+        notification.title = NSLocalizedString("Insulin Seems Lost", comment: "The notification title when the insulin effect monitor suspects lost insulin")
+        notification.body = String(
+            format: NSLocalizedString("Glucose rises although insulin should lower it, e.g. a leaking pod. About %1$@ seem lost since %2$@. Tap to book it.", comment: "The notification body when the insulin effect monitor suspects lost insulin (1: amount of insulin, 2: time)"),
+            LostInsulinEntry.formatted(units),
+            DateFormatter.localizedString(from: date, dateStyle: .none, timeStyle: .short)
+        )
+        notification.sound = .default
+
+        // The same identifier for all, so a newer one replaces the last
+        let request = UNNotificationRequest(identifier: lostInsulinSuggestionIdentifier, content: notification, trigger: nil)
+        UNUserNotificationCenter.current().add(request)
+    }
+
+    static func sendLostInsulinBookedNotification(units: LoopQuantity, lostAt date: Date) {
+        let notification = UNMutableNotificationContent()
+        notification.title = NSLocalizedString("Lost Insulin Booked", comment: "The notification title after lost insulin was booked automatically")
+        notification.body = String(
+            format: NSLocalizedString("%1$@ booked as lost since %2$@. Loop raises insulin at the next pod communication. Tap to bolus now.", comment: "The notification body after lost insulin was booked automatically (1: amount of insulin, 2: time)"),
+            LostInsulinEntry.formatted(units),
+            DateFormatter.localizedString(from: date, dateStyle: .none, timeStyle: .short)
+        )
+        notification.sound = .default
+
+        let request = UNNotificationRequest(identifier: lostInsulinBookedIdentifier, content: notification, trigger: nil)
+        UNUserNotificationCenter.current().add(request)
+    }
+
     static func sendRequiredUpdateNotification(appName: String) {
         let notification = UNMutableNotificationContent()
         notification.title = String(format: NSLocalizedString("Required %1$@ App Update", comment: "The notification title for a required app update (1: app name)"), appName)

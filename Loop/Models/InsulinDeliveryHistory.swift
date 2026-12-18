@@ -14,9 +14,14 @@ struct InsulinDeliveryTotals: Equatable {
     var basal: Double = 0
     var automaticBolus: Double = 0
     var manualBolus: Double = 0
+    /// Delivered but never arrived (positive, U)
+    var lost: Double = 0
 
     var bolus: Double { automaticBolus + manualBolus }
+    /// Delivered by the pump, lost insulin included
     var total: Double { basal + bolus }
+    /// What arrived: delivered less lost
+    var net: Double { total - lost }
 }
 
 struct DailyInsulinDelivery: Equatable, Identifiable {
@@ -58,7 +63,9 @@ struct InsulinDeliveryHistory {
             switch dose.deliveryType {
             case .bolus:
                 let units = dose.volume(from: start, to: end)
-                if dose.automatic {
+                if dose.isLostInsulin {
+                    totals.lost -= units
+                } else if dose.automatic {
                     totals.automaticBolus += units
                 } else {
                     totals.manualBolus += units
