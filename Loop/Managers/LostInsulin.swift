@@ -197,11 +197,18 @@ struct LostInsulinEstimate: Equatable {
 ///
 /// The rise beyond the carb allowance since it began, divided by the insulin sensitivity, is the insulin
 /// whose effect is missing so far. A dose acts gradually, so by now only the part `1 − IOB%` of it would
-/// have shown: dividing by that share gives the whole dose. The estimate treats the loss as one dose at the
-/// start of the rise.
+/// have shown: dividing by that share gives the whole dose.
+///
+/// The loss happens before the rise shows: the missing effect has to grow before it stands out from the
+/// carb allowance. So the estimate dates the loss `detectionLag` before the rise and divides by the share
+/// shown since then, which is the larger share and so the smaller estimate. Dating it at the rise itself
+/// would divide by a share near zero and inflate the estimate many times over.
 enum LostInsulinEstimator {
+    /// How long before the rise shows the insulin is assumed to have been lost. Erring late would inflate the
+    /// estimate, so this is the long end of what the insulin model makes plausible.
+    static let detectionLag: TimeInterval = .minutes(30)
     /// Below this share of a dose's effect, too little has shown to tell the amount: an estimate would mostly be noise.
-    static let minimumEffectShown = 0.15
+    static let minimumEffectShown = 0.25
     /// Only insulin delivered from this long before the loss until now can have been lost.
     static let deliveryWindow: TimeInterval = .hours(3)
     /// Smaller estimates are not offered.
@@ -214,6 +221,7 @@ enum LostInsulinEstimator {
     ///   - carbAllowanceRate: How fast the carbs on board may raise glucose.
     ///   - latest: The date of the latest sensor reading.
     ///   - deliveries: The doses of the delivery window and later, lost insulin negative.
+    ///   - activeInsulin: The insulin on board, lost insulin already booked deducted. A cap for every estimate.
     ///   - maxBolus: The maximum bolus, a cap for every estimate.
     static func estimate(
         counteraction: [InsulinEffectMonitorInput.Rate],
@@ -222,6 +230,7 @@ enum LostInsulinEstimator {
         insulinSensitivity: LoopQuantity,
         insulinModel: LoopAlgorithm.InsulinModel,
         deliveries: [InsulinEffectMonitorInput.Delivery],
+        activeInsulin: LoopQuantity,
         maxBolus: LoopQuantity,
         now: Date
     ) -> LostInsulinEstimate? {
@@ -242,17 +251,21 @@ enum LostInsulinEstimator {
         }
         guard let start, excess > 0 else { return nil }
 
-        let effectShown = 1 - insulinModel.percentEffectRemaining(at: latest.timeIntervalSince(start))
+        // The loss precedes the rise it causes; see `detectionLag`.
+        let leak = start.addingTimeInterval(-detectionLag)
+        let effectShown = 1 - insulinModel.percentEffectRemaining(at: latest.timeIntervalSince(leak))
         guard effectShown >= minimumEffectShown else { return nil }
 
         let estimated = excess / sensitivity / effectShown
         let cap = min(
+            // Insulin that is no longer on board cannot be made up for now, whatever went missing earlier.
+            activeInsulin.doubleValue(for: .internationalUnit),
             maxBolus.doubleValue(for: .internationalUnit),
-            maximumUnits(lostAt: start, deliveries: deliveries, now: now).doubleValue(for: .internationalUnit)
+            maximumUnits(lostAt: leak, deliveries: deliveries, now: now).doubleValue(for: .internationalUnit)
         )
         let units = roundedDown(min(estimated, cap))
         guard units >= minimumUnits.doubleValue(for: .internationalUnit) - 1e-9 else { return nil }
-        return LostInsulinEstimate(date: start, units: LoopQuantity(unit: .internationalUnit, doubleValue: units))
+        return LostInsulinEstimate(date: leak, units: LoopQuantity(unit: .internationalUnit, doubleValue: units))
     }
 
     /// Down to `increment`; a value a rounding error below a step counts as the step.

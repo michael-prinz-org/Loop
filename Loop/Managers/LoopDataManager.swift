@@ -610,7 +610,9 @@ final class LoopDataManager: ObservableObject {
             InsulinEffectMonitorInput.Delivery(start: $0.startDate, end: $0.endDate, units: LoopQuantity(unit: .internationalUnit, doubleValue: $0.volume))
         }
         let delivered = LostInsulinEstimator.maximumUnits(lostAt: date, deliveries: deliveries, now: now)
-        return min(delivered, LoopQuantity(unit: .internationalUnit, doubleValue: input.maxBolus))
+        // Insulin that is no longer on board cannot be made up for now, whatever went missing earlier.
+        let onBoard = LoopQuantity(unit: .internationalUnit, doubleValue: max(0, displayState.activeInsulin?.value ?? 0))
+        return min(min(delivered, onBoard), LoopQuantity(unit: .internationalUnit, doubleValue: input.maxBolus))
     }
 
     /// Books lost insulin, capped by `maximumLostInsulin(at:)`, and updates forecast and recommendation.

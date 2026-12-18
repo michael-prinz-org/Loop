@@ -124,7 +124,7 @@ struct InsulinEffectDetailView: View {
     private var lostInsulinSection: some View {
         let footer = assessment.lostInsulin == nil
             ? NSLocalizedString("Insulin that leaked out never arrived. Booking it takes it out of active insulin, so Loop doses for it. Book only what you are sure did not arrive.", comment: "Footer of the lost insulin section without an estimate")
-            : NSLocalizedString("Estimated from the rise that neither insulin nor carbs explain. It cannot tell lost insulin apart from missing carbs, stress or illness. Booking takes it out of active insulin, so Loop doses for it.", comment: "Footer of the lost insulin section with an estimate")
+            : NSLocalizedString("Estimated from the rise that neither insulin nor carbs explain, and never more than the insulin still active. It errs low and cannot tell lost insulin apart from missing carbs, stress or illness. Booking takes it out of active insulin, so Loop doses for it.", comment: "Footer of the lost insulin section with an estimate")
         return Section(header: Text(NSLocalizedString("Lost Insulin", comment: "Header of the lost insulin section")), footer: Text(footer)) {
             if let estimate = assessment.lostInsulin {
                 HStack {

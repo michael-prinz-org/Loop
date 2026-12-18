@@ -53,7 +53,7 @@ struct LostInsulinBookingView: View {
         NavigationView {
             List {
                 Section(footer: Text(String(
-                    format: NSLocalizedString("At most %1$@: what was delivered from 3 hours before then until now, and no more than the maximum bolus. After booking, the bolus screen opens with Loop's recommendation, which then includes the lost insulin.", comment: "Footer of the lost insulin booking screen (1: largest amount that can be booked)"),
+                    format: NSLocalizedString("At most %1$@: never more than the insulin still active, what was delivered from 3 hours before then until now, or the maximum bolus. After booking, the bolus screen opens with Loop's recommendation, which then includes the lost insulin.", comment: "Footer of the lost insulin booking screen (1: largest amount that can be booked)"),
                     LostInsulinEntry.formatted(units(maximumHundredths))
                 ))) {
                     ExpandableWheelPicker(

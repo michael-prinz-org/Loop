@@ -18,6 +18,24 @@ private struct FixedInsulinModel: LoopAlgorithm.InsulinModel {
     var delay: TimeInterval { .minutes(10) }
 }
 
+/// Records the times the share shown is asked for, to pin down what the estimate measures from.
+private final class RecordingInsulinModel: LoopAlgorithm.InsulinModel {
+    let remaining: Double
+    private(set) var asked: [TimeInterval] = []
+
+    init(remaining: Double) {
+        self.remaining = remaining
+    }
+
+    func percentEffectRemaining(at time: TimeInterval) -> Double {
+        asked.append(time)
+        return remaining
+    }
+
+    var effectDuration: TimeInterval { .hours(6) }
+    var delay: TimeInterval { .minutes(10) }
+}
+
 private final class StubDoseStore: DoseStoreProtocol {
     var doses: [DoseEntry] = []
     var requested: (start: Date, end: Date?)?
@@ -70,6 +88,7 @@ final class LostInsulinTests: XCTestCase {
         allowance: Double = 1,
         remaining: Double = 0.6,
         deliveries: [InsulinEffectMonitorInput.Delivery]? = nil,
+        activeInsulin: Double = 10,
         maxBolus: Double = 10
     ) -> LostInsulinEstimate? {
         LostInsulinEstimator.estimate(
@@ -79,6 +98,7 @@ final class LostInsulinTests: XCTestCase {
             insulinSensitivity: LoopQuantity(unit: .milligramsPerDeciliterPerInternationalUnit, doubleValue: 40),
             insulinModel: FixedInsulinModel(remaining: remaining),
             deliveries: deliveries ?? [bolus(10, minutesAgo: 90)],
+            activeInsulin: units(activeInsulin),
             maxBolus: units(maxBolus),
             now: now
         )
@@ -90,13 +110,38 @@ final class LostInsulinTests: XCTestCase {
         // 2 mg/dL/min beyond the carbs for 60 min = 120 mg/dL; at 40 mg/dL/U that is 3 U, which is the 40 % shown
         let result = try XCTUnwrap(estimate(rates: Array(repeating: 3, count: 12)))
         XCTAssertEqual(try XCTUnwrap(unitsValue(result.units)), 7.5, accuracy: 1e-9)
-        XCTAssertEqual(result.date, minutesAgo(60))
+    }
+
+    func testEstimateDatesTheLossBeforeTheRiseItCauses() throws {
+        // The rise starts 60 min ago, so the loss is dated the detection lag earlier
+        let result = try XCTUnwrap(estimate(rates: Array(repeating: 3, count: 12)))
+        XCTAssertEqual(result.date, minutesAgo(90))
+        XCTAssertEqual(LostInsulinEstimator.detectionLag, .minutes(30))
+    }
+
+    /// The share shown is measured from the loss, not from the rise: dating the loss at the rise would divide
+    /// by a share near zero and inflate the estimate. The share only grows with time, so the estimate only shrinks.
+    func testTheShareShownIsMeasuredFromTheLoss() throws {
+        let model = RecordingInsulinModel(remaining: 0.6)
+        _ = LostInsulinEstimator.estimate(
+            counteraction: counteraction(Array(repeating: 3, count: 12)),
+            carbAllowanceRate: perMinute(1),
+            latest: now,
+            insulinSensitivity: LoopQuantity(unit: .milligramsPerDeciliterPerInternationalUnit, doubleValue: 40),
+            insulinModel: model,
+            deliveries: [bolus(10, minutesAgo: 90)],
+            activeInsulin: units(10),
+            maxBolus: units(10),
+            now: now
+        )
+        // 60 min of rise plus the 30 min lag, not the 60 min of rise alone
+        XCTAssertEqual(model.asked, [.minutes(90)])
     }
 
     func testEstimateStartsAfterTheLastRateWithinTheCarbAllowance() throws {
-        // The older half rises no faster than the carbs allow: the loss starts 30 min ago, 60 mg/dL = 1.5 U shown
+        // The older half rises no faster than the carbs allow: the rise starts 30 min ago, 60 mg/dL = 1.5 U shown
         let result = try XCTUnwrap(estimate(rates: Array(repeating: 1, count: 6) + Array(repeating: 3, count: 6)))
-        XCTAssertEqual(result.date, minutesAgo(30))
+        XCTAssertEqual(result.date, minutesAgo(60))
         XCTAssertEqual(try XCTUnwrap(unitsValue(result.units)), 3.75, accuracy: 1e-9)
     }
 
@@ -105,15 +150,26 @@ final class LostInsulinTests: XCTestCase {
     }
 
     func testNoEstimateWhileTooLittleOfTheEffectHasShown() {
-        XCTAssertNil(estimate(rates: Array(repeating: 3, count: 12), remaining: 0.86))
-        XCTAssertNotNil(estimate(rates: Array(repeating: 3, count: 12), remaining: 0.85))
+        XCTAssertNil(estimate(rates: Array(repeating: 3, count: 12), remaining: 0.76))
+        XCTAssertNotNil(estimate(rates: Array(repeating: 3, count: 12), remaining: 0.75))
     }
 
     func testEstimateIsCappedByInsulinDeliveredLessLossAlreadyBooked() throws {
         // 2 U delivered 2 h before the loss, 1 U longer before the window; 0.5 U already booked as lost
-        let deliveries = [bolus(1, minutesAgo: 60 + 200), bolus(2, minutesAgo: 60 + 120), bolus(-0.5, minutesAgo: 70)]
+        let deliveries = [bolus(1, minutesAgo: 90 + 200), bolus(2, minutesAgo: 90 + 120), bolus(-0.5, minutesAgo: 70)]
         let result = try XCTUnwrap(estimate(rates: Array(repeating: 3, count: 12), deliveries: deliveries))
         XCTAssertEqual(try XCTUnwrap(unitsValue(result.units)), 1.5, accuracy: 1e-9)
+    }
+
+    /// Insulin that has already acted cannot be made up for now, so the estimate never exceeds what is still active.
+    func testEstimateIsCappedByInsulinOnBoard() throws {
+        let result = try XCTUnwrap(estimate(rates: Array(repeating: 3, count: 12), activeInsulin: 3))
+        XCTAssertEqual(try XCTUnwrap(unitsValue(result.units)), 3, accuracy: 1e-9)
+    }
+
+    func testNoEstimateWithoutInsulinOnBoard() {
+        XCTAssertNil(estimate(rates: Array(repeating: 3, count: 12), activeInsulin: 0))
+        XCTAssertNil(estimate(rates: Array(repeating: 3, count: 12), activeInsulin: -1))
     }
 
     func testEstimateIsCappedByMaxBolus() throws {
@@ -167,9 +223,10 @@ final class LostInsulinTests: XCTestCase {
         let result = InsulinEffectMonitor.assess(monitorInput(counteraction: 3, discrepancy: 40), settings: InsulinEffectMonitorSettings())
         XCTAssertEqual(result.level, .attention)
         let lost = try XCTUnwrap(result.lostInsulin)
-        // 3 mg/dL/min for 65 min, no carbs: 195 mg/dL, 4.875 U shown at half the effect, capped at the 4 U delivered
-        XCTAssertEqual(try XCTUnwrap(unitsValue(lost.units)), 4, accuracy: 1e-9)
-        XCTAssertEqual(lost.date, minutesAgo(65))
+        // 3 mg/dL/min for 65 min, no carbs: 195 mg/dL, 9.75 U at half the effect shown,
+        // capped at the 2 U still active (the 4 U delivered and the 10 U maximum bolus are higher)
+        XCTAssertEqual(try XCTUnwrap(unitsValue(lost.units)), 2, accuracy: 1e-9)
+        XCTAssertEqual(lost.date, minutesAgo(95))
     }
 
     func testMonitorDoesNotEstimateWhenAllIsAsExpected() {

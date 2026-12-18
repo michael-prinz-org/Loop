@@ -308,6 +308,7 @@ enum InsulinEffectMonitor {
                 insulinSensitivity: sensitivity,
                 insulinModel: insulinModel,
                 deliveries: input.deliveries,
+                activeInsulin: LoopQuantity(unit: insulinUnit, doubleValue: insulinOnBoard),
                 maxBolus: maxBolus,
                 now: input.now
             )
