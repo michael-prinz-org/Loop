@@ -399,11 +399,11 @@ extension InsulinEffectMonitorInput {
     }
 
     /// A cumulative glucose effect as the rate of each of its intervals.
-    static func rates(of effects: [GlucoseEffect]) -> [Rate] {
+    static func rates(of effects: [LoopAlgorithm.GlucoseEffect]) -> [Rate] {
         zip(effects, effects.dropFirst()).compactMap { previous, current in
             let minutes = current.startDate.timeIntervalSince(previous.startDate).minutes
             guard minutes > 0 else { return nil }
-            let change = current.quantity.doubleValue(for: .milligramsPerDeciliter) - previous.quantity.doubleValue(for: .milligramsPerDeciliter)
+            let change = current.mgdl - previous.mgdl
             return Rate(
                 start: previous.startDate,
                 end: current.startDate,
