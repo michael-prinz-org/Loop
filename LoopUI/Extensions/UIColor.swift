@@ -51,7 +51,11 @@ extension UIColor {
     @nonobjc public static let invalid = critical
 
     @nonobjc public static let insulinTintColor = insulin
-    
+
+    /// Insulin that was delivered but never arrived. Deliberately not `insulin`: the `insulin` asset is
+    /// system orange, so sharing it would make a lost-insulin point in the dose chart look like a bolus.
+    @nonobjc public static let lostInsulinTintColor = critical
+
     @nonobjc public static let pumpStatusNormal = insulin
     
     @nonobjc public static let staleColor = critical

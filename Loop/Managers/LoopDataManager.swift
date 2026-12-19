@@ -72,10 +72,16 @@ final class LoopDataManager: ObservableObject {
 
     let analyticsServicesManager: AnalyticsServicesManager?
     let carbStore: CarbStoreProtocol
-    /// The pump's dose records
+    /// The pump's dose records, lost insulin **not** deducted. Only for what must show what the pod reported:
+    /// the insulin delivery log, Apple Health and remote uploads. Anything that computes insulin on board or
+    /// insulin effects must read `doseStoreWithLostInsulin` instead, or it will disagree with the algorithm.
     let doseStore: DoseStoreProtocol
     let lostInsulinStore: LostInsulinStore
     /// The pump's dose records plus lost insulin: read by whatever computes insulin on board or insulin effects.
+    ///
+    /// - Note: This is a `LostInsulinAdjustedDoseStore` wrapper, not the `DoseStore` itself, so `as? DoseStore`
+    ///   on it returns nil. `InsulinDeliveryLogViewModel` downcasts `doseStore` that way to reach
+    ///   `insulinDeliveryStore`, and must keep reading the unwrapped store.
     private(set) lazy var doseStoreWithLostInsulin: DoseStoreProtocol = LostInsulinAdjustedDoseStore(base: doseStore, lostInsulin: lostInsulinStore)
     let temporaryPresetsManager: TemporaryPresetsManager
     let settingsProvider: SettingsProvider

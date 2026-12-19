@@ -60,7 +60,10 @@ extension Color {
     public static let invalid = critical
 
     public static let insulinTintColor = insulin
-    
+
+    /// Insulin that was delivered but never arrived; see `UIColor.lostInsulinTintColor`.
+    public static let lostInsulinTintColor = critical
+
     public static let pumpStatusNormal = insulin
     
     public static let staleColor = critical
