@@ -421,8 +421,9 @@ final class LostInsulinTests: XCTestCase {
     }
 
     /// The other signal combinations also fit an under-bolused meal, where the insulin on board is real.
+    /// The 2 U estimate comes out as the 1.5 U a single booking may take.
     func testAutomaticBookingNeedsACorrectionThatIsNotWorking() {
-        XCTAssertEqual(autoUnits(assessment()), 2)
+        XCTAssertEqual(autoUnits(assessment()), 1.5)
         XCTAssertNil(autoUnits(assessment(signals: [.fastRise, .aboveForecast])))
         XCTAssertNil(autoUnits(assessment(signals: [.unexplainedRise, .aboveForecast])))
     }
@@ -432,7 +433,7 @@ final class LostInsulinTests: XCTestCase {
     }
 
     func testAutomaticBookingNeedsTheGlucoseThreshold() {
-        XCTAssertEqual(autoUnits(assessment(glucose: 180)), 2)
+        XCTAssertEqual(autoUnits(assessment(glucose: 180)), 1.5)
         XCTAssertNil(autoUnits(assessment(glucose: 179)))
     }
 
@@ -447,7 +448,8 @@ final class LostInsulinTests: XCTestCase {
 
     func testAutomaticBookingIsCappedPerPeriodCountingManualBookings() {
         let booked = [entry(1, bookedMinutesAgo: 60), entry(1.4, bookedMinutesAgo: 90, isAutomatic: false)]
-        XCTAssertEqual(autoUnits(assessment(), booked: booked), 0.6)
+        // 3 U less the 2.4 U booked; the subtraction leaves the usual binary remainder.
+        XCTAssertEqual(autoUnits(assessment(), booked: booked) ?? .nan, 0.6, accuracy: 1e-9)
         let exhausted = booked + [entry(0.6, bookedMinutesAgo: 120)]
         XCTAssertNil(autoUnits(assessment(), booked: exhausted))
     }
