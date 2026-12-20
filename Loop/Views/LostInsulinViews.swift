@@ -78,7 +78,7 @@ struct LostInsulinBookingView: View {
             return NSLocalizedString("Waiting for the next loop cycle: until it has run, Loop does not know which doses could have been lost.", comment: "Footer of the lost insulin booking screen before the first loop cycle")
         }
         return String(
-            format: NSLocalizedString("At most %1$@: never more than what the pod delivered from 3 hours before that time until now, the insulin still active, or the maximum bolus. The amount is taken off those doses, youngest first, so active insulin drops by exactly what they still hold. After booking, the bolus screen opens with Loop's recommendation, which then includes the lost insulin.", comment: "Footer of the lost insulin booking screen (1: largest amount that can be booked)"),
+            format: NSLocalizedString("At most %1$@: never more than what the pod delivered from 3 hours before that time until now, the insulin still active, or the maximum bolus. Insulin given in the last half hour or so is left out — it has not had time to show whether it arrived, and booking it would only cancel a correction you just gave. The amount is taken off the remaining doses, youngest first, so active insulin drops by exactly what they still hold. After booking, the bolus screen opens with Loop's recommendation, which then includes the lost insulin.", comment: "Footer of the lost insulin booking screen (1: largest amount that can be booked)"),
             LostInsulinEntry.formatted(units(maximumAmount))
         )
     }

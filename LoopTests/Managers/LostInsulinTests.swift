@@ -18,6 +18,15 @@ private struct FixedInsulinModel: LoopAlgorithm.InsulinModel {
     var delay: TimeInterval { .minutes(10) }
 }
 
+/// An insulin model whose effect runs off in a straight line, so the share shown grows with the age of the dose:
+/// at an age of `t` it is `t / duration`. Lets a test say how old a dose has to be to count.
+private struct LinearInsulinModel: LoopAlgorithm.InsulinModel {
+    let duration: TimeInterval
+    func percentEffectRemaining(at time: TimeInterval) -> Double { max(0, 1 - time / duration) }
+    var effectDuration: TimeInterval { duration }
+    var delay: TimeInterval { .minutes(10) }
+}
+
 /// Records the ages the share shown is asked for, to pin down what the estimate measures from.
 private final class RecordingInsulinModel: LoopAlgorithm.InsulinModel {
     let remaining: Double
@@ -83,10 +92,23 @@ final class LostInsulinTests: XCTestCase {
         return InsulinEffectMonitorInput.Delivery(start: date, end: date, units: units(value))
     }
 
+    /// The candidate pool for a leak that began `minutes` ago. The default model ignores the age of a dose, so
+    /// every dose clears the minimum share shown unless a test says otherwise.
+    private func candidates(
+        lostFrom minutes: Double,
+        deliveries: [InsulinEffectMonitorInput.Delivery],
+        model: LoopAlgorithm.InsulinModel = FixedInsulinModel(remaining: 0.6)
+    ) -> [LostInsulinEntry.Portion] {
+        LostInsulinEstimator.candidatePortions(
+            lostFrom: minutesAgo(minutes), deliveries: deliveries, insulinModel: model, now: now
+        )
+    }
+
     private func estimate(
         counteraction: [Double],
         carbEffect: [Double]? = nil,
         remaining: Double = 0.6,
+        model: LoopAlgorithm.InsulinModel? = nil,
         deliveries: [InsulinEffectMonitorInput.Delivery]? = nil,
         activeInsulin: Double = 10,
         maxBolus: Double = 10
@@ -96,7 +118,7 @@ final class LostInsulinTests: XCTestCase {
             carbEffects: rates(carbEffect ?? Array(repeating: 1, count: counteraction.count)),
             latest: now,
             insulinSensitivity: LoopQuantity(unit: .milligramsPerDeciliterPerInternationalUnit, doubleValue: 40),
-            insulinModel: FixedInsulinModel(remaining: remaining),
+            insulinModel: model ?? FixedInsulinModel(remaining: remaining),
             deliveries: deliveries ?? [bolus(10, minutesAgo: 90)],
             activeInsulin: units(activeInsulin),
             maxBolus: units(maxBolus),
@@ -180,10 +202,29 @@ final class LostInsulinTests: XCTestCase {
         // so the 7 U left cannot account for it any more and nothing is offered a second time.
         let deliveries = [bolus(10, minutesAgo: 90), bolus(-3, minutesAgo: 90)]
         XCTAssertNil(estimate(counteraction: Array(repeating: 3, count: 12), deliveries: deliveries))
-        XCTAssertEqual(
-            LostInsulinEstimator.candidatePortions(lostFrom: minutesAgo(60), deliveries: deliveries, now: now).map(\.units),
-            [7]
-        )
+        XCTAssertEqual(candidates(lostFrom: 60, deliveries: deliveries).map(\.units), [7])
+    }
+
+    /// A correction given moments ago is the youngest insulin there is, so it would be taken first — and since it
+    /// has shown almost nothing, it would add its full amount to the estimate against almost no evidence. It must
+    /// leave the estimate exactly as it was.
+    func testACorrectionJustGivenDoesNotRaiseTheEstimate() throws {
+        // A share of `age / 360 min`: the 120-minute-old bolus has shown a third of its effect, so 9 U of it
+        // account for the 3 U of missing effect. The 5-minute-old correction has shown 1.4 % and is no candidate.
+        let model = LinearInsulinModel(duration: .hours(6))
+        let rise = Array(repeating: 3.0, count: 12)
+        let before = try XCTUnwrap(estimate(
+            counteraction: rise, model: model,
+            deliveries: [bolus(12, minutesAgo: 120)], activeInsulin: 20, maxBolus: 20
+        ))
+        let after = try XCTUnwrap(estimate(
+            counteraction: rise, model: model,
+            // The correction raises insulin on board as well, which lifts the cap the estimate is held to
+            deliveries: [bolus(12, minutesAgo: 120), bolus(2, minutesAgo: 5)], activeInsulin: 22, maxBolus: 20
+        ))
+        XCTAssertEqual(try XCTUnwrap(unitsValue(before.units)), 9, accuracy: 1e-9)
+        XCTAssertEqual(try XCTUnwrap(unitsValue(after.units)), try XCTUnwrap(unitsValue(before.units)), accuracy: 1e-9)
+        XCTAssertEqual(after.portions.map(\.date), [minutesAgo(120)])
     }
 
     /// Insulin that has already acted cannot be made up for now, so the estimate never exceeds what is still active.
@@ -229,10 +270,75 @@ final class LostInsulinTests: XCTestCase {
 
     func testCandidatesAreYoungestFirstAndWithinTheWindow() {
         let deliveries = [bolus(1, minutesAgo: 260), bolus(2, minutesAgo: 100), bolus(3, minutesAgo: 10)]
-        let candidates = LostInsulinEstimator.candidatePortions(lostFrom: minutesAgo(60), deliveries: deliveries, now: now)
+        let pool = candidates(lostFrom: 60, deliveries: deliveries)
         // The window reaches 3 h before the leak, which began 60 min ago, so the 260-minute-old bolus is out
-        XCTAssertEqual(candidates.map(\.date), [minutesAgo(10), minutesAgo(100)])
-        XCTAssertEqual(candidates.map(\.units), [3, 2])
+        XCTAssertEqual(pool.map(\.date), [minutesAgo(10), minutesAgo(100)])
+        XCTAssertEqual(pool.map(\.units), [3, 2])
+    }
+
+    /// Nothing has been observed yet about insulin that has barely begun to act, so it is no candidate. Without
+    /// this, a correction just given would be the first thing a booking cancels: it is the youngest insulin there is.
+    func testCandidatesLeaveOutInsulinThatHasNotShownEnoughYet() {
+        // A share of `age / 360 min`, so the 5 % minimum is reached at 18 minutes
+        let model = LinearInsulinModel(duration: .hours(6))
+        let deliveries = [bolus(1, minutesAgo: 30), bolus(2, minutesAgo: 20), bolus(3, minutesAgo: 5)]
+        let pool = candidates(lostFrom: 60, deliveries: deliveries, model: model)
+        XCTAssertEqual(pool.map(\.date), [minutesAgo(20), minutesAgo(30)])
+        XCTAssertEqual(pool.map(\.units), [2, 1])
+    }
+
+    /// A lasting dose is sliced, and the slices are judged one by one: the older part of a temp basal still running
+    /// counts while its last few minutes do not.
+    func testOnlyTheOlderSlicesOfALastingDoseCount() {
+        let model = LinearInsulinModel(duration: .hours(6))
+        let basal = InsulinEffectMonitorInput.Delivery(start: minutesAgo(40), end: now, units: units(8))
+        let pool = candidates(lostFrom: 60, deliveries: [basal], model: model)
+        // Slices start every 5 min from 40 min ago; those younger than 18 min are out
+        XCTAssertEqual(pool.map(\.date), [minutesAgo(20), minutesAgo(25), minutesAgo(30), minutesAgo(35), minutesAgo(40)])
+        XCTAssertEqual(pool.reduce(0) { $0 + $1.units }, 5, accuracy: 1e-9)
+    }
+
+    /// Loss booked earlier must come off the dose it was booked from. Deducting it from the youngest insulin
+    /// instead would cancel a dose that only arrived after the booking, and leave the booked dose bookable twice.
+    func testLossAlreadyBookedComesOffTheDoseItWasBookedFrom() {
+        let deliveries = [
+            bolus(4, minutesAgo: 90),
+            // 2 U of that bolus already booked as lost
+            bolus(-2, minutesAgo: 90),
+            // and a correction given after the booking
+            bolus(1, minutesAgo: 40)
+        ]
+        let pool = candidates(lostFrom: 60, deliveries: deliveries)
+        XCTAssertEqual(pool.map(\.date), [minutesAgo(40), minutesAgo(90)])
+        XCTAssertEqual(pool.map(\.units), [1, 2])
+    }
+
+    /// The window start can cut a lasting dose's first slice at a different point than it did when the booking was
+    /// made, so a booked amount can find no portion at its time. It must still come off, or the same insulin could
+    /// be booked a second time.
+    func testLossBookedAtATimeNoLongerInThePoolStillComesOff() {
+        let deliveries = [bolus(4, minutesAgo: 90), bolus(-2, minutesAgo: 95), bolus(1, minutesAgo: 40)]
+        let pool = candidates(lostFrom: 60, deliveries: deliveries)
+        XCTAssertEqual(pool.reduce(0) { $0 + $1.units }, 3, accuracy: 1e-9)
+    }
+
+    func testDroppingBookedPortionsMatchesWithinASecond() {
+        let portions = [
+            LostInsulinEntry.Portion(date: minutesAgo(20), units: 2),
+            LostInsulinEntry.Portion(date: minutesAgo(40), units: 2)
+        ]
+        // Half a second off is the same delivery; a minute off is not
+        let near = LostInsulinEstimator.dropping(
+            [LostInsulinEntry.Portion(date: minutesAgo(40).addingTimeInterval(0.5), units: 1)], from: portions
+        )
+        XCTAssertEqual(near.map(\.date), [minutesAgo(20), minutesAgo(40)])
+        XCTAssertEqual(near.map(\.units), [2, 1])
+        // Unmatched, so it comes off the youngest end instead
+        let far = LostInsulinEstimator.dropping(
+            [LostInsulinEntry.Portion(date: minutesAgo(41), units: 1)], from: portions
+        )
+        XCTAssertEqual(far.map(\.date), [minutesAgo(20), minutesAgo(40)])
+        XCTAssertEqual(far.map(\.units), [1, 2])
     }
 
     func testTakeSplitsTheStraddlingPortion() {
@@ -281,24 +387,47 @@ final class LostInsulinTests: XCTestCase {
         XCTAssertEqual(unitsValue(entry.units), 0.5)
     }
 
-    /// The point of dating a portion at the delivery: the negative cancels the pump's own dose instead of
-    /// outliving it. Dated later, it would still be subtracting after the real dose has decayed away.
+    /// The reason an entry's portions carry their own times: subtracted where the insulin was delivered, each
+    /// negative decays in step with the dose it cancels and can never outrun it. Dated at the leak instead — well
+    /// after the delivery — it outlives that dose and digs insulin on board below zero.
     func testInsulinOnBoardNeverGoesBelowZeroWhenPortionsSitAtTheDelivery() {
-        let deliveredAt = minutesAgo(180)
         let model = LoopAlgorithm.ExponentialInsulinModelPreset.rapidActingAdult
-        func iob(ofLostPortionAt date: Date, at time: Date) -> Double {
-            [
-                LoopAlgorithm.BasalRelativeDose(type: .bolus, startDate: deliveredAt, endDate: deliveredAt, volume: 5, insulinModel: model),
-                LoopAlgorithm.BasalRelativeDose(type: .bolus, startDate: date, endDate: date, volume: -0.65, insulinModel: model)
-            ].insulinOnBoard(at: time)
+        let older = minutesAgo(180)
+        let younger = minutesAgo(100)
+        let entry = LostInsulinEntry(
+            id: UUID(),
+            // The leak is taken to have started long after both doses were delivered
+            date: minutesAgo(60),
+            portions: [
+                LostInsulinEntry.Portion(date: younger, units: 1.5),
+                LostInsulinEntry.Portion(date: older, units: 0.65)
+            ],
+            insulinType: .novolog,
+            isAutomatic: true,
+            bookedDate: now
+        )
+        func dose(_ volume: Double, at date: Date) -> LoopAlgorithm.BasalRelativeDose {
+            LoopAlgorithm.BasalRelativeDose(type: .bolus, startDate: date, endDate: date, volume: volume, insulinModel: model)
         }
-        for minutes in stride(from: 0.0, through: 360, by: 15) {
-            let time = deliveredAt.addingTimeInterval(.minutes(minutes))
-            XCTAssertGreaterThanOrEqual(iob(ofLostPortionAt: deliveredAt, at: time), -1e-9, "at \(minutes) min")
+        let delivered = [dose(5, at: older), dose(1.5, at: younger)]
+
+        // The negative boluses the entry actually produces sit at the deliveries, not at the leak
+        XCTAssertEqual(entry.doseEntries.map(\.startDate), [younger, older])
+        XCTAssertEqual(entry.doseEntries.map(\.volume), [-1.5, -0.65])
+
+        let asBooked = delivered + entry.doseEntries.map { dose($0.volume, at: $0.startDate) }
+        // Dating every portion at the leak instead, the amounts unchanged
+        let datedAtTheLeak = delivered + entry.portions.map { dose(-$0.units, at: entry.date) }
+
+        var wentNegativeWhenDatedAtTheLeak = false
+        for minutes in stride(from: 0.0, through: 480, by: 15) {
+            let time = older.addingTimeInterval(.minutes(minutes))
+            XCTAssertGreaterThanOrEqual(asBooked.insulinOnBoard(at: time), -1e-9, "at \(minutes) min")
+            if datedAtTheLeak.insulinOnBoard(at: time) < -1e-9 {
+                wentNegativeWhenDatedAtTheLeak = true
+            }
         }
-        // Dated at a leak half an hour before now instead, the same amount digs insulin on board negative
-        let lateDating = iob(ofLostPortionAt: minutesAgo(30), at: now.addingTimeInterval(.hours(3)))
-        XCTAssertLessThan(lateDating, 0)
+        XCTAssertTrue(wentNegativeWhenDatedAtTheLeak, "dating the portions at the leak should dig insulin on board negative")
     }
 
     func testLostInsulinIsLeftOutOfInsulinOnBoard() {

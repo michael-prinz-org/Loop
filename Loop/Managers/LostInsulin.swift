@@ -242,9 +242,10 @@ struct LostInsulinEstimate: Equatable {
 /// the youngest dose — the one a leak would have swallowed first — doses are taken until their shown shares add
 /// up to the missing effect.
 ///
-/// Nothing is divided by a small share, so measurement noise is not magnified. If even all candidate doses
-/// together cannot account for the missing effect, there is no estimate at all: insulin that was never delivered
-/// cannot be the explanation for the rise.
+/// Insulin that has not yet shown `minimumShownShare` of its effect is no candidate: nothing has been observed
+/// about it either way, and a correction given moments ago would otherwise be the first thing a booking cancels.
+/// If even all candidate doses together cannot account for the missing effect, there is no estimate at all:
+/// insulin that was never delivered cannot be the explanation for the rise.
 enum LostInsulinEstimator {
     /// How far before the rise a dose may have been delivered and still count as possibly lost.
     static let deliveryWindow: TimeInterval = .hours(3)
@@ -255,6 +256,14 @@ enum LostInsulinEstimator {
     static let minimumUnits = LoopQuantity(unit: .internationalUnit, doubleValue: 0.1)
     /// Estimates are rounded down to this step, in U.
     static let increment = 0.05
+    /// A dose must have shown at least this share of its effect before it counts as possibly lost. Younger insulin
+    /// has had no time to show anything, so nothing has been observed that says it went missing — and booking it
+    /// would cancel a correction that was just given, which Loop would then recommend a second time. For the
+    /// rapid-acting adult model this holds back roughly the last 25 minutes of delivery.
+    static let minimumShownShare = 0.05
+    /// How far apart two delivery times may be and still count as the same one. A booked entry's portion times go
+    /// through storage and back, so they return as the same instant but not necessarily to the last bit.
+    static let timeTolerance: TimeInterval = 1
 
     /// - Parameters:
     ///   - counteraction: The insulin counteraction of the lookback window.
@@ -293,7 +302,7 @@ enum LostInsulinEstimator {
 
         // The insulin effect that is missing so far, and the doses that could have carried it
         let missingEffect = excess / sensitivity
-        let candidates = candidatePortions(lostFrom: riseStart, deliveries: deliveries, now: now)
+        let candidates = candidatePortions(lostFrom: riseStart, deliveries: deliveries, insulinModel: insulinModel, now: now)
         guard let covering = portions(covering: missingEffect, from: candidates, insulinModel: insulinModel, now: now) else {
             // The delivered insulin cannot account for the rise, so a leak is not the explanation.
             return nil
@@ -329,27 +338,66 @@ enum LostInsulinEstimator {
     }
 
     /// The insulin that can have been lost at a leak starting at `date`: everything delivered from `deliveryWindow`
-    /// before it until now, in slices at their delivery times, youngest first, less what is already booked as lost.
+    /// before it until now that has shown at least `minimumShownShare` of its effect, in slices at their delivery
+    /// times, youngest first, less what is already booked as lost.
+    ///
+    /// Insulin too young to have shown anything is left out entirely. Otherwise a correction just given would be
+    /// the first thing a booking cancels — it is the youngest insulin there is — on no observation at all.
+    ///
+    /// Loss already booked is taken off the very insulin it was booked from, matched by delivery time: each
+    /// negative bolus sits at the time of the portion it was booked for.
     static func candidatePortions(
         lostFrom date: Date,
         deliveries: [InsulinEffectMonitorInput.Delivery],
+        insulinModel: LoopAlgorithm.InsulinModel,
         now: Date
     ) -> [LostInsulinEntry.Portion] {
         let windowStart = date.addingTimeInterval(-deliveryWindow)
         var delivered: [LostInsulinEntry.Portion] = []
-        var alreadyBooked: Double = 0
+        var booked: [LostInsulinEntry.Portion] = []
         for delivery in deliveries {
-            let units = delivery.units.doubleValue(for: .internationalUnit)
-            if units < 0 {
-                alreadyBooked -= delivery.units(from: windowStart, to: now).doubleValue(for: .internationalUnit)
+            if delivery.units.doubleValue(for: .internationalUnit) < 0 {
+                let units = -delivery.units(from: windowStart, to: now).doubleValue(for: .internationalUnit)
+                if units > 1e-9 {
+                    booked.append(LostInsulinEntry.Portion(date: delivery.start, units: units))
+                }
             } else {
-                delivered.append(contentsOf: delivery.slices(from: windowStart, to: now))
+                delivered.append(contentsOf: delivery.slices(from: windowStart, to: now).filter { portion in
+                    1 - insulinModel.percentEffectRemaining(at: now.timeIntervalSince(portion.date)) >= minimumShownShare
+                })
             }
         }
         // Youngest first: a leak swallows the insulin given since it started before anything older.
         delivered.sort { $0.date > $1.date }
-        // Loss already booked took the youngest insulin, so what is left to book starts further back.
-        return dropping(alreadyBooked, from: delivered)
+        return dropping(booked, from: delivered)
+    }
+
+    /// `portions` less `booked`, each booked amount taken off the portion at its own delivery time.
+    ///
+    /// Matching by time, rather than taking the booked total off the youngest end, is what keeps a dose delivered
+    /// *after* a booking from being deducted in place of the dose that was actually booked. A booked amount that
+    /// finds no portion at its time — the window start can cut a lasting dose's first slice at a different point
+    /// than it did when the booking was made — comes off the leading portions instead, so what is left to lose is
+    /// never overstated.
+    static func dropping(_ booked: [LostInsulinEntry.Portion], from portions: [LostInsulinEntry.Portion]) -> [LostInsulinEntry.Portion] {
+        guard !booked.isEmpty else { return portions }
+        var remaining = booked
+        var result: [LostInsulinEntry.Portion] = []
+        for portion in portions {
+            var units = portion.units
+            for index in remaining.indices {
+                guard units > 1e-9 else { break }
+                guard remaining[index].units > 1e-9,
+                      abs(remaining[index].date.timeIntervalSince(portion.date)) <= timeTolerance else { continue }
+                let taken = min(units, remaining[index].units)
+                units -= taken
+                remaining[index].units -= taken
+            }
+            if units > 1e-9 {
+                result.append(LostInsulinEntry.Portion(date: portion.date, units: units))
+            }
+        }
+        return dropping(remaining.reduce(0) { $0 + max(0, $1.units) }, from: result)
     }
 
     /// `portions` without their leading `units`, splitting the portion that straddles the cut.

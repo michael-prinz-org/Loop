@@ -609,13 +609,17 @@ final class LoopDataManager: ObservableObject {
     }
 
     /// The doses a leak starting at `date` could have swallowed, youngest first: everything delivered from three
-    /// hours before it until now, less what is already booked as lost. Empty while no cycle has run yet.
+    /// hours before it until now that has already shown part of its effect, less what is already booked as lost.
+    /// Insulin given in roughly the last half hour is left out — nothing has been observed about it yet, so
+    /// booking it would only cancel a correction just given. Empty while no cycle has run yet.
     func lostInsulinCandidates(lostFrom date: Date) -> [LostInsulinEntry.Portion] {
         guard let input = displayState.input else { return [] }
         let deliveries = input.doses.map {
             InsulinEffectMonitorInput.Delivery(start: $0.startDate, end: $0.endDate, units: LoopQuantity(unit: .internationalUnit, doubleValue: $0.volume))
         }
-        return LostInsulinEstimator.candidatePortions(lostFrom: date, deliveries: deliveries, now: now)
+        return LostInsulinEstimator.candidatePortions(
+            lostFrom: date, deliveries: deliveries, insulinModel: input.recommendationInsulinModel, now: now
+        )
     }
 
     /// The most insulin that can be booked as lost from `date` on: what those doses delivered, at most the insulin
