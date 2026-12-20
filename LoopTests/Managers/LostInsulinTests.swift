@@ -155,8 +155,9 @@ final class LostInsulinTests: XCTestCase {
             maxBolus: units(10),
             now: now
         )
-        // The age of the dose, not the age of the rise
-        XCTAssertEqual(model.asked, [.minutes(90)])
+        // The age of the dose, not the age of the rise — asked once to judge whether the dose has shown enough
+        // to count at all, then again for the share it has shown
+        XCTAssertEqual(model.asked, [.minutes(90), .minutes(90)])
     }
 
     func testCarbEffectIsSubtractedIntervalByInterval() throws {
