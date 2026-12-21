@@ -560,6 +560,7 @@ final class LostInsulinTests: XCTestCase {
             insulinOnBoard: units(2),
             carbsOnBoard: LoopQuantity(unit: .gram, doubleValue: carbsOnBoard),
             insulinSensitivity: LoopQuantity(unit: .milligramsPerDeciliterPerInternationalUnit, doubleValue: 40),
+            carbRatio: LoopQuantity(unit: .gramsPerUnit, doubleValue: 10),
             deliveries: [bolus(10, minutesAgo: 120)],
             maxBolus: units(10),
             insulinModel: FixedInsulinModel(remaining: 0.5)
@@ -1013,6 +1014,7 @@ final class LostInsulinTests: XCTestCase {
         let stored = #"{"isEnabled":true,"riseRateThreshold":2,"carbAllowanceMinutes":120}"#.data(using: .utf8)!
         let settings = try JSONDecoder().decode(InsulinEffectMonitorSettings.self, from: stored)
         XCTAssertEqual(settings.riseRateThreshold.doubleValue(for: .milligramsPerDeciliterPerMinute), 2)
+        XCTAssertEqual(settings.carbAllowanceDuration.doubleValue(for: .minute), 120)
         XCTAssertTrue(settings.lostInsulinNotificationsEnabled)
         XCTAssertEqual(settings.lostInsulinNotificationLevel, .watch)
         XCTAssertFalse(settings.automaticBookingEnabled)

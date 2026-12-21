@@ -21,6 +21,8 @@ struct InsulinEffectMonitorSettings: Equatable {
     var unexplainedRateThreshold = LoopQuantity(unit: .milligramsPerDeciliterPerMinute, doubleValue: 2)
     /// How far above Loop's forecast within 30 min.
     var discrepancyThreshold = LoopQuantity(unit: .milligramsPerDeciliter, doubleValue: 30)
+    /// Carbs on board are allowed to raise glucose as if all were absorbed within this time.
+    var carbAllowanceDuration = LoopQuantity(unit: .minute, doubleValue: 180)
 
     // Lost insulin (`LostInsulin.swift`). Booking it changes dosing; the monitor itself does not.
 
@@ -50,6 +52,7 @@ extension InsulinEffectMonitorSettings: Codable {
         case minimumInsulinOnBoard
         case unexplainedRateThreshold
         case discrepancyThreshold
+        case carbAllowanceDuration = "carbAllowanceMinutes"
         case lostInsulinNotificationsEnabled
         case lostInsulinNotificationLevel
         case automaticBookingEnabled
@@ -66,6 +69,7 @@ extension InsulinEffectMonitorSettings: Codable {
         .minimumInsulinOnBoard: .internationalUnit,
         .unexplainedRateThreshold: .milligramsPerDeciliterPerMinute,
         .discrepancyThreshold: .milligramsPerDeciliter,
+        .carbAllowanceDuration: .minute,
         .automaticBookingMaximumPerBooking: .internationalUnit,
         .automaticBookingMaximumPerPeriod: .internationalUnit,
         .automaticBookingPeriod: .minute,
@@ -88,6 +92,7 @@ extension InsulinEffectMonitorSettings: Codable {
             minimumInsulinOnBoard: try quantity(.minimumInsulinOnBoard, defaults.minimumInsulinOnBoard),
             unexplainedRateThreshold: try quantity(.unexplainedRateThreshold, defaults.unexplainedRateThreshold),
             discrepancyThreshold: try quantity(.discrepancyThreshold, defaults.discrepancyThreshold),
+            carbAllowanceDuration: try quantity(.carbAllowanceDuration, defaults.carbAllowanceDuration),
             lostInsulinNotificationsEnabled: try container.decodeIfPresent(Bool.self, forKey: .lostInsulinNotificationsEnabled) ?? defaults.lostInsulinNotificationsEnabled,
             lostInsulinNotificationLevel: try container.decodeIfPresent(InsulinEffectLevel.self, forKey: .lostInsulinNotificationLevel) ?? defaults.lostInsulinNotificationLevel,
             automaticBookingEnabled: try container.decodeIfPresent(Bool.self, forKey: .automaticBookingEnabled) ?? defaults.automaticBookingEnabled,
@@ -111,6 +116,7 @@ extension InsulinEffectMonitorSettings: Codable {
         try encode(minimumInsulinOnBoard, .minimumInsulinOnBoard)
         try encode(unexplainedRateThreshold, .unexplainedRateThreshold)
         try encode(discrepancyThreshold, .discrepancyThreshold)
+        try encode(carbAllowanceDuration, .carbAllowanceDuration)
         try container.encode(lostInsulinNotificationsEnabled, forKey: .lostInsulinNotificationsEnabled)
         try container.encode(lostInsulinNotificationLevel, forKey: .lostInsulinNotificationLevel)
         try container.encode(automaticBookingEnabled, forKey: .automaticBookingEnabled)
@@ -147,14 +153,16 @@ struct InsulinEffectMonitorInput {
     /// Chronological
     var readings: [Reading]
     var counteraction: [Rate]
-    /// What the entered carbs explain, interval by interval, from Loop's own dynamic absorption. The counteraction
-    /// contains the carb effect, so this is what has to come off it before a rise counts as unexplained.
+    /// What the entered carbs explain, interval by interval, from Loop's own dynamic absorption. Read only by the
+    /// lost insulin estimate; the monitor's own checks use the flat allowance from `carbRatio`.
     var carbEffects: [Rate] = []
     var discrepancies: [Change]
     var insulinOnBoard: LoopQuantity?
     var carbsOnBoard: LoopQuantity?
     /// A glucose change per insulin unit, e.g. mg/dL/U
     var insulinSensitivity: LoopQuantity?
+    /// g/U
+    var carbRatio: LoopQuantity?
 
     /// Insulin delivered, lost insulin negative
     struct Delivery {
@@ -231,9 +239,15 @@ enum InsulinEffectMonitor {
 
         let latestGlucose = latest.glucose.doubleValue(for: glucoseUnit)
         let carbsOnBoard = input.carbsOnBoard?.doubleValue(for: carbUnit) ?? 0
-        // What the entered carbs explain over the same window the rise is read from. Taken from Loop's own
-        // dynamic absorption, so it follows the carbs as they were, not as they are now.
-        let carbAllowanceRate = meanRate(input.carbEffects, from: latest.date.addingTimeInterval(-trendWindow), to: latest.date) ?? 0
+        // A flat allowance from the carbs on board, not Loop's dynamic absorption: dynamic absorption adapts to the
+        // observed rise, so it would explain away the very rise the monitor looks for.
+        var carbAllowanceRate: Double?
+        if carbsOnBoard <= 0 {
+            carbAllowanceRate = 0
+        } else if let sensitivity = input.insulinSensitivity?.doubleValue(for: .milligramsPerDeciliterPerInternationalUnit),
+                  let carbRatio = input.carbRatio?.doubleValue(for: .gramsPerUnit), carbRatio > 0 {
+            carbAllowanceRate = carbsOnBoard * sensitivity / carbRatio / settings.carbAllowanceDuration.doubleValue(for: .minute)
+        }
 
         let riseRate = latest.trendRate?.doubleValue(for: rateUnit) ?? slope(of: recent)
         let counteractionRate = meanRate(input.counteraction, from: latest.date.addingTimeInterval(-trendWindow), to: latest.date)
@@ -254,12 +268,12 @@ enum InsulinEffectMonitor {
         let hasInsulin = insulinOnBoard >= settings.minimumInsulinOnBoard.doubleValue(for: insulinUnit)
         // Falling slower than forecast is not a rise; only a correction that stalls (checked below) matters then.
         let isRising = (riseRate ?? 0) > 0
-        if let riseRate,
-           hasInsulin, riseRate - carbAllowanceRate >= settings.riseRateThreshold.doubleValue(for: rateUnit) {
+        if let riseRate, let allowance = carbAllowanceRate,
+           hasInsulin, riseRate - allowance >= settings.riseRateThreshold.doubleValue(for: rateUnit) {
             signals.insert(.fastRise)
         }
-        if isRising, let counteraction = counteractionRate,
-           counteraction - carbAllowanceRate >= settings.unexplainedRateThreshold.doubleValue(for: rateUnit) {
+        if isRising, let counteraction = counteractionRate, let allowance = carbAllowanceRate,
+           counteraction - allowance >= settings.unexplainedRateThreshold.doubleValue(for: rateUnit) {
             signals.insert(.unexplainedRise)
         }
         if isRising, let discrepancy, discrepancy >= settings.discrepancyThreshold.doubleValue(for: glucoseUnit) {
@@ -289,7 +303,7 @@ enum InsulinEffectMonitor {
         assessment.glucose = latest.glucose
         assessment.insulinOnBoard = input.insulinOnBoard
         assessment.carbsOnBoard = LoopQuantity(unit: carbUnit, doubleValue: carbsOnBoard)
-        assessment.carbAllowanceRate = LoopQuantity(unit: rateUnit, doubleValue: carbAllowanceRate)
+        assessment.carbAllowanceRate = carbAllowanceRate.map { LoopQuantity(unit: rateUnit, doubleValue: $0) }
         assessment.riseRate = riseRate.map { LoopQuantity(unit: rateUnit, doubleValue: $0) }
         assessment.counteractionRate = counteractionRate.map { LoopQuantity(unit: rateUnit, doubleValue: $0) }
         assessment.discrepancy = discrepancy.map { LoopQuantity(unit: glucoseUnit, doubleValue: $0) }
@@ -390,6 +404,7 @@ extension InsulinEffectMonitorInput {
             insulinOnBoard: output.activeInsulin.map { LoopQuantity(unit: .internationalUnit, doubleValue: $0) },
             carbsOnBoard: output.activeCarbs.map { LoopQuantity(unit: .gram, doubleValue: $0) },
             insulinSensitivity: input.sensitivityMgdlPerUnit.closestPrior(to: now).map { LoopQuantity(unit: .milligramsPerDeciliterPerInternationalUnit, doubleValue: $0.value) },
+            carbRatio: input.carbRatio.closestPrior(to: now).map { LoopQuantity(unit: .gramsPerUnit, doubleValue: $0.value) },
             deliveries: Delivery.throughThePump(input.doses.filter { $0.endDate >= start.addingTimeInterval(-LostInsulinEstimator.deliveryWindow) }),
             maxBolus: LoopQuantity(unit: .internationalUnit, doubleValue: input.maxBolus),
             insulinModel: input.recommendationInsulinModel

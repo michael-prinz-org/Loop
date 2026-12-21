@@ -107,7 +107,7 @@ struct InsulinEffectDetailView: View {
                     Section(header: Text(NSLocalizedString("Measurements", comment: "Header of the insulin effect measurements"))) {
                         valueRow(NSLocalizedString("Sensor rise", comment: "Insulin effect measurement label"), rate(assessment.riseRate), signal: .fastRise)
                         valueRow(NSLocalizedString("Rise not explained by insulin", comment: "Insulin effect measurement label"), rate(assessment.counteractionRate), signal: .unexplainedRise)
-                        valueRow(NSLocalizedString("Explained by carbs", comment: "Insulin effect measurement label"), rate(assessment.carbAllowanceRate))
+                        valueRow(NSLocalizedString("Allowed for carbs", comment: "Insulin effect measurement label"), rate(assessment.carbAllowanceRate))
                         valueRow(NSLocalizedString("Above forecast (30 min)", comment: "Insulin effect measurement label"), glucose(assessment.discrepancy), signal: .aboveForecast)
                         valueRow(NSLocalizedString("Change in the last hour", comment: "Insulin effect measurement label"), glucose(assessment.hourChange), signal: .correctionNotWorking)
                         valueRow(NSLocalizedString("Expected from insulin (1 h)", comment: "Insulin effect measurement label"), glucose(assessment.expectedHourDrop.map { LoopQuantity(unit: $0.unit, doubleValue: -$0.doubleValue(for: $0.unit)) }), signal: .correctionNotWorking)
@@ -222,7 +222,7 @@ struct InsulinEffectMonitorSettingsView: View {
             }
 
             Section(footer: Text(String(
-                format: NSLocalizedString("Lower values warn earlier but more often. The rise is measured against what the entered carbs explain, as Loop's own absorption calculates it interval by interval. A level is shown once it holds for two loop cycles in a row. \"Watch\" appears when one check is exceeded, \"Attention\" when they confirm each other or glucose at or above %1$@ fell by at most a third of what the insulin of the last hour should have done. With more than %2$@ of active carbs, at most \"Watch\".", comment: "Footer of the insulin effect monitor thresholds (1: glucose, 2: amount of carbs)"),
+                format: NSLocalizedString("Lower values warn earlier but more often. A level is shown once it holds for two loop cycles in a row. \"Watch\" appears when one check is exceeded, \"Attention\" when they confirm each other or glucose at or above %1$@ fell by at most a third of what the insulin of the last hour should have done. With more than %2$@ of active carbs, at most \"Watch\".", comment: "Footer of the insulin effect monitor thresholds (1: glucose, 2: amount of carbs)"),
                 correctionGlucose, maximumCarbs
             ))) {
                 picker(NSLocalizedString("Sensor rise beyond carbs", comment: "Insulin effect threshold label"), \.riseRateThreshold, unit: .milligramsPerDeciliterPerMinute, options: stride(from: 0.5, through: 5, by: 0.25).map { $0 }) {
@@ -237,6 +237,9 @@ struct InsulinEffectMonitorSettingsView: View {
                 picker(NSLocalizedString("Minimum active insulin", comment: "Insulin effect threshold label"), \.minimumInsulinOnBoard, unit: .internationalUnit, options: stride(from: 0.5, through: 5, by: 0.5).map { $0 }) {
                     String(format: "%.1f IU", locale: .current, $0)
                 }
+                picker(NSLocalizedString("Carbs absorbed within", comment: "Insulin effect threshold label"), \.carbAllowanceDuration, unit: .minute, options: stride(from: 60, through: 360, by: 30).map { $0 }) {
+                    String(format: NSLocalizedString("%d min", comment: "Duration in minutes (1: number of minutes)"), Int($0))
+                }
                 Button(NSLocalizedString("Reset to Defaults", comment: "Button that resets the insulin effect thresholds")) {
                     // The thresholds above only; the lost insulin settings below stay
                     let defaults = InsulinEffectMonitorSettings()
@@ -244,6 +247,7 @@ struct InsulinEffectMonitorSettingsView: View {
                     store.settings.unexplainedRateThreshold = defaults.unexplainedRateThreshold
                     store.settings.discrepancyThreshold = defaults.discrepancyThreshold
                     store.settings.minimumInsulinOnBoard = defaults.minimumInsulinOnBoard
+                    store.settings.carbAllowanceDuration = defaults.carbAllowanceDuration
                 }
             }
             .disabled(!store.settings.isEnabled)

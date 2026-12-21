@@ -43850,18 +43850,6 @@
         }
       }
     },
-    "Explained by carbs" : {
-      "comment" : "Insulin effect measurement label",
-      "extractionState" : "manual",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Durch Kohlenhydrate erklärt"
-          }
-        }
-      }
-    },
     "Estimated from the rise that neither insulin nor the entered carbs explain, matched against the insulin delivered from 3 hours before the leak until now, and never more than the insulin still active or the maximum bolus. It errs low and cannot tell lost insulin apart from missing carbs, stress or illness. Booking takes it out of active insulin, so Loop doses for it." : {
       "comment" : "Footer of the lost insulin section with an estimate",
       "extractionState" : "manual",
@@ -43898,14 +43886,14 @@
         }
       }
     },
-    "Lower values warn earlier but more often. The rise is measured against what the entered carbs explain, as Loop's own absorption calculates it interval by interval. A level is shown once it holds for two loop cycles in a row. \"Watch\" appears when one check is exceeded, \"Attention\" when they confirm each other or glucose at or above %1$@ fell by at most a third of what the insulin of the last hour should have done. With more than %2$@ of active carbs, at most \"Watch\"." : {
+    "Lower values warn earlier but more often. A level is shown once it holds for two loop cycles in a row. \"Watch\" appears when one check is exceeded, \"Attention\" when they confirm each other or glucose at or above %1$@ fell by at most a third of what the insulin of the last hour should have done. With more than %2$@ of active carbs, at most \"Watch\"." : {
       "comment" : "Footer of the insulin effect monitor thresholds (1: glucose, 2: amount of carbs)",
       "extractionState" : "manual",
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Niedrigere Werte warnen früher, aber öfter. Der Anstieg wird an dem gemessen, was die eingegebenen Kohlenhydrate erklären, so wie Loops eigene Resorption es Intervall für Intervall berechnet. Eine Stufe wird angezeigt, sobald sie zwei Loop-Zyklen hintereinander besteht. „Beobachten“ erscheint, wenn eine Prüfung überschritten ist, „Achtung“, wenn sich die Prüfungen gegenseitig bestätigen oder ein Blutzucker ab %1$@ um höchstens ein Drittel dessen gefallen ist, was das Insulin der letzten Stunde hätte bewirken sollen. Bei mehr als %2$@ aktiven Kohlenhydraten höchstens „Beobachten“."
+            "value" : "Niedrigere Werte warnen früher, aber öfter. Eine Stufe wird angezeigt, sobald sie zwei Loop-Zyklen hintereinander besteht. „Beobachten“ erscheint, wenn eine Prüfung überschritten ist, „Achtung“, wenn sich die Prüfungen gegenseitig bestätigen oder ein Blutzucker ab %1$@ um höchstens ein Drittel dessen gefallen ist, was das Insulin der letzten Stunde hätte bewirken sollen. Bei mehr als %2$@ aktiven Kohlenhydraten höchstens „Beobachten“."
           }
         }
       }
