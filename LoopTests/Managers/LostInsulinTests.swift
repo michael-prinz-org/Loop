@@ -184,13 +184,37 @@ final class LostInsulinTests: XCTestCase {
         XCTAssertNil(estimate(counteraction: Array(repeating: 3, count: 12), deliveries: []))
     }
 
-    func testEstimateTakesTheYoungestInsulinFirst() throws {
+    /// A leak loses the same share of everything that runs through it, so two equal doses give up equal amounts.
+    /// The youngest is not emptied before the next is touched.
+    func testEstimateSpreadsTheLossOverEveryDose() throws {
         let deliveries = [bolus(6, minutesAgo: 100), bolus(6, minutesAgo: 20)]
         let result = try XCTUnwrap(estimate(counteraction: Array(repeating: 3, count: 12), deliveries: deliveries))
         XCTAssertEqual(try XCTUnwrap(unitsValue(result.units)), 7.5, accuracy: 1e-9)
-        // 6 U from the young dose, the remaining 1.5 U from the old one
         XCTAssertEqual(result.portions.map(\.date), [minutesAgo(20), minutesAgo(100)])
-        XCTAssertEqual(result.portions.map(\.units), [6, 1.5])
+        // 7.5 of the 12 U delivered is 62.5 % of each dose
+        XCTAssertEqual(result.portions.count, 2)
+        for portion in result.portions {
+            XCTAssertEqual(portion.units, 3.75, accuracy: 1e-9)
+        }
+    }
+
+    /// The share is read from the whole pool at once. Emptying the youngest dose first books more, because that
+    /// dose has shown the least and it therefore takes the most units of it to explain anything.
+    func testTheLossIsTheSameShareOfEveryDoseWhateverTheirAges() throws {
+        // A share of `age / 360 min`: 1/6 at 60 min, 1/2 at 180 min. The pool would have shown 4/6 + 2 = 2.667 U,
+        // so 1.5 U of missing effect is a share of 0.5625, and 0.5625 of the 8 U delivered is 4.5 U.
+        // Emptying the youngest first would take all 4 U of it plus 1.667 U of the older dose: 5.65 U.
+        let model = LinearInsulinModel(duration: .hours(6))
+        let deliveries = [bolus(4, minutesAgo: 60), bolus(4, minutesAgo: 180)]
+        let result = try XCTUnwrap(estimate(
+            counteraction: Array(repeating: 2, count: 12), model: model, deliveries: deliveries
+        ))
+        XCTAssertEqual(try XCTUnwrap(unitsValue(result.units)), 4.5, accuracy: 1e-9)
+        XCTAssertEqual(result.portions.map(\.date), [minutesAgo(60), minutesAgo(180)])
+        XCTAssertEqual(result.portions.count, 2)
+        for portion in result.portions {
+            XCTAssertEqual(portion.units, 2.25, accuracy: 1e-9)
+        }
     }
 
     func testEstimateLeavesOutInsulinOutsideTheDeliveryWindow() {
@@ -342,14 +366,35 @@ final class LostInsulinTests: XCTestCase {
         XCTAssertEqual(far.map(\.units), [1, 2])
     }
 
-    func testTakeSplitsTheStraddlingPortion() {
+    func testSpreadTakesTheSameShareOfEveryPortion() {
         let portions = [
-            LostInsulinEntry.Portion(date: minutesAgo(10), units: 2),
-            LostInsulinEntry.Portion(date: minutesAgo(20), units: 2)
+            LostInsulinEntry.Portion(date: minutesAgo(10), units: 3),
+            LostInsulinEntry.Portion(date: minutesAgo(20), units: 1)
         ]
-        XCTAssertEqual(LostInsulinEstimator.take(3, from: portions).map(\.units), [2, 1])
-        XCTAssertEqual(LostInsulinEstimator.take(0, from: portions), [])
-        XCTAssertEqual(LostInsulinEstimator.take(99, from: portions).map(\.units), [2, 2])
+        let half = LostInsulinEstimator.spread(2, over: portions)
+        XCTAssertEqual(half.map(\.date), [minutesAgo(10), minutesAgo(20)])
+        XCTAssertEqual(half.map(\.units), [1.5, 0.5])
+        XCTAssertEqual(LostInsulinEstimator.spread(0, over: portions), [])
+        XCTAssertEqual(LostInsulinEstimator.spread(2, over: []), [])
+        // Never more than a time delivered, so insulin on board cannot be driven below zero
+        XCTAssertEqual(LostInsulinEstimator.spread(99, over: portions).map(\.units), [3, 1])
+    }
+
+    /// A rise that not even the total loss of every candidate would show is not a leak.
+    func testNoUnitsAreLostWhenTheWholePoolCannotShowTheMissingEffect() throws {
+        let model = FixedInsulinModel(remaining: 0.6)
+        let portions = [LostInsulinEntry.Portion(date: minutesAgo(60), units: 2)]
+        // 2 U at a shown share of 40 % would show 0.8 U of effect
+        XCTAssertEqual(
+            try XCTUnwrap(LostInsulinEstimator.unitsLost(explaining: 0.4, from: portions, insulinModel: model, now: now)),
+            1, accuracy: 1e-9
+        )
+        XCTAssertEqual(
+            try XCTUnwrap(LostInsulinEstimator.unitsLost(explaining: 0.8, from: portions, insulinModel: model, now: now)),
+            2, accuracy: 1e-9
+        )
+        XCTAssertNil(LostInsulinEstimator.unitsLost(explaining: 0.81, from: portions, insulinModel: model, now: now))
+        XCTAssertNil(LostInsulinEstimator.unitsLost(explaining: 1, from: [], insulinModel: model, now: now))
     }
 
     // MARK: - Entry

@@ -238,14 +238,18 @@ struct LostInsulinEstimate: Equatable {
 ///
 /// The rise beyond what the carbs explain, divided by the insulin sensitivity, is the insulin effect that is
 /// missing so far. That effect is then matched against the insulin actually delivered: each candidate dose would
-/// by now have shown the share `1 − IOB%` of its effect, counted from the moment it was delivered. Starting with
-/// the youngest dose — the one a leak would have swallowed first — doses are taken until their shown shares add
-/// up to the missing effect.
+/// by now have shown the share `1 − IOB%` of its effect, counted from the moment it was delivered.
+///
+/// A leaking cannula does not swallow whole doses and spare others — it loses the same share of everything that
+/// runs through it. So there is one unknown, that share: the missing effect divided by the effect the whole
+/// candidate pool would have shown by now. The share times what the pool delivered is the amount lost, and it is
+/// taken off every candidate in proportion to what that candidate delivered.
 ///
 /// Insulin that has not yet shown `minimumShownShare` of its effect is no candidate: nothing has been observed
-/// about it either way, and a correction given moments ago would otherwise be the first thing a booking cancels.
-/// If even all candidate doses together cannot account for the missing effect, there is no estimate at all:
-/// insulin that was never delivered cannot be the explanation for the rise.
+/// about it either way, and it would raise the amount — more units in the pool, barely any more shown effect —
+/// only to have part of that amount cancel the correction that was just given.
+/// If even losing all of the candidates would not show the missing effect, there is no estimate at all: insulin
+/// that was never delivered cannot be the explanation for the rise.
 enum LostInsulinEstimator {
     /// How far before the rise a dose may have been delivered and still count as possibly lost.
     static let deliveryWindow: TimeInterval = .hours(3)
@@ -303,8 +307,8 @@ enum LostInsulinEstimator {
         // The insulin effect that is missing so far, and the doses that could have carried it
         let missingEffect = excess / sensitivity
         let candidates = candidatePortions(lostFrom: riseStart, deliveries: deliveries, insulinModel: insulinModel, now: now)
-        guard let covering = portions(covering: missingEffect, from: candidates, insulinModel: insulinModel, now: now) else {
-            // The delivered insulin cannot account for the rise, so a leak is not the explanation.
+        guard let lost = unitsLost(explaining: missingEffect, from: candidates, insulinModel: insulinModel, now: now) else {
+            // Even losing all of the delivered insulin would not show this much, so a leak is not the explanation.
             return nil
         }
 
@@ -313,9 +317,9 @@ enum LostInsulinEstimator {
             activeInsulin.doubleValue(for: .internationalUnit),
             maxBolus.doubleValue(for: .internationalUnit)
         )
-        let total = roundedDown(min(covering.reduce(0) { $0 + $1.units }, cap))
+        let total = roundedDown(min(lost, cap))
         guard total >= minimumUnits.doubleValue(for: .internationalUnit) - 1e-9 else { return nil }
-        return LostInsulinEstimate(date: riseStart, portions: take(total, from: candidates))
+        return LostInsulinEstimate(date: riseStart, portions: spread(total, over: candidates))
     }
 
     /// What the entered carbs explain over the interval of `rate`, in mg/dL/min.
@@ -341,8 +345,9 @@ enum LostInsulinEstimator {
     /// before it until now that has shown at least `minimumShownShare` of its effect, in slices at their delivery
     /// times, youngest first, less what is already booked as lost.
     ///
-    /// Insulin too young to have shown anything is left out entirely. Otherwise a correction just given would be
-    /// the first thing a booking cancels — it is the youngest insulin there is — on no observation at all.
+    /// Insulin too young to have shown anything is left out entirely. It would add its units to what the pool
+    /// delivered while adding almost nothing to what the pool has shown, so it raises the amount booked without
+    /// any observation behind it — and part of that amount then cancels the very correction that was just given.
     ///
     /// Loss already booked is taken off the very insulin it was booked from, matched by delivery time: each
     /// negative bolus sits at the time of the portion it was booked for.
@@ -367,7 +372,8 @@ enum LostInsulinEstimator {
                 })
             }
         }
-        // Youngest first: a leak swallows the insulin given since it started before anything older.
+        // Youngest first. Every candidate gives up the same share of itself, so the order decides nothing about
+        // the amount; it is the order the portions are shown and stored in.
         delivered.sort { $0.date > $1.date }
         return dropping(booked, from: delivered)
     }
@@ -419,40 +425,40 @@ enum LostInsulinEstimator {
         return result
     }
 
-    /// The first `units` of `portions`, in their order, splitting the portion that straddles the end.
-    static func take(_ units: Double, from portions: [LostInsulinEntry.Portion]) -> [LostInsulinEntry.Portion] {
-        var remaining = units
-        var result: [LostInsulinEntry.Portion] = []
-        for portion in portions {
-            guard remaining > 1e-9 else { break }
-            let part = min(portion.units, remaining)
-            result.append(LostInsulinEntry.Portion(date: portion.date, units: part))
-            remaining -= part
+    /// `units` split over `portions` in proportion to what each of them delivered, keeping their times.
+    ///
+    /// A leak loses the same share of everything that runs through it, so every candidate gives up the same
+    /// fraction of itself rather than the youngest being emptied first. The fraction never exceeds 1, so no
+    /// delivery time ever gives up more than it delivered and insulin on board cannot be driven below zero.
+    static func spread(_ units: Double, over portions: [LostInsulinEntry.Portion]) -> [LostInsulinEntry.Portion] {
+        let delivered = portions.reduce(0) { $0 + $1.units }
+        guard units > 1e-9, delivered > 1e-9 else { return [] }
+        let fraction = min(1, units / delivered)
+        return portions.compactMap { portion in
+            let lost = portion.units * fraction
+            return lost > 1e-9 ? LostInsulinEntry.Portion(date: portion.date, units: lost) : nil
         }
-        return result
     }
 
-    /// The leading portions whose shown effect adds up to `missingEffect` in units, or nil when they cannot reach it.
-    static func portions(
-        covering missingEffect: Double,
+    /// The units lost if every candidate lost the same share of itself, or nil when even losing all of them would
+    /// not show `missingEffect`.
+    ///
+    /// One observation and one unknown, the share: `missingEffect` over the effect the whole pool would have shown
+    /// by now. Dividing by the pool's total shown effect, rather than by one dose's share at a time, is what keeps
+    /// a young dose — which has shown almost nothing — from driving the amount on its own.
+    static func unitsLost(
+        explaining missingEffect: Double,
         from candidates: [LostInsulinEntry.Portion],
         insulinModel: LoopAlgorithm.InsulinModel,
         now: Date
-    ) -> [LostInsulinEntry.Portion]? {
-        var shown: Double = 0
-        var result: [LostInsulinEntry.Portion] = []
-        for portion in candidates {
-            let share = 1 - insulinModel.percentEffectRemaining(at: now.timeIntervalSince(portion.date))
-            guard share > 0 else { continue }
-            let needed = (missingEffect - shown) / share
-            if needed <= portion.units {
-                result.append(LostInsulinEntry.Portion(date: portion.date, units: max(0, needed)))
-                return result
-            }
-            result.append(portion)
-            shown += portion.units * share
+    ) -> Double? {
+        let shown = candidates.reduce(0.0) { total, portion in
+            total + portion.units * (1 - insulinModel.percentEffectRemaining(at: now.timeIntervalSince(portion.date)))
         }
-        return nil
+        guard shown > 0 else { return nil }
+        let share = missingEffect / shown
+        guard share <= 1 + 1e-9 else { return nil }
+        return min(share, 1) * candidates.reduce(0) { $0 + $1.units }
     }
 }
 

@@ -68,9 +68,10 @@ struct LostInsulinBookingView: View {
         LoopQuantity(unit: .internationalUnit, doubleValue: amount)
     }
 
-    /// When the oldest insulin that the entered amount would be taken from was delivered.
+    /// When the oldest insulin that the entered amount would be taken from was delivered. The amount is spread over
+    /// every candidate, so this is the oldest of them whatever the amount.
     private var drawnFrom: Date? {
-        LostInsulinEstimator.take(enteredAmount, from: candidates(date)).map(\.date).min()
+        LostInsulinEstimator.spread(enteredAmount, over: candidates(date)).map(\.date).min()
     }
 
     private var footer: String {
@@ -78,7 +79,7 @@ struct LostInsulinBookingView: View {
             return NSLocalizedString("Waiting for the next loop cycle: until it has run, Loop does not know which doses could have been lost.", comment: "Footer of the lost insulin booking screen before the first loop cycle")
         }
         return String(
-            format: NSLocalizedString("At most %1$@: never more than what the pod delivered from 3 hours before that time until now, the insulin still active, or the maximum bolus. Insulin given in the last half hour or so is left out — it has not had time to show whether it arrived, and booking it would only cancel a correction you just gave. The amount is taken off the remaining doses, youngest first, so active insulin drops by exactly what they still hold. After booking, the bolus screen opens with Loop's recommendation, which then includes the lost insulin.", comment: "Footer of the lost insulin booking screen (1: largest amount that can be booked)"),
+            format: NSLocalizedString("At most %1$@: never more than what the pod delivered from 3 hours before that time until now, the insulin still active, or the maximum bolus. Insulin given in the last half hour or so is left out — it has not had time to show whether it arrived, and booking it would only cancel a correction you just gave. The amount is spread over the remaining doses in proportion to what each delivered, because a leak loses the same share of everything that runs through it, so active insulin drops by exactly what those doses still hold. After booking, the bolus screen opens with Loop's recommendation, which then includes the lost insulin.", comment: "Footer of the lost insulin booking screen (1: largest amount that can be booked)"),
             LostInsulinEntry.formatted(units(maximumAmount))
         )
     }

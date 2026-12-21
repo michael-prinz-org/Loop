@@ -632,7 +632,8 @@ final class LoopDataManager: ObservableObject {
         return LoopQuantity(unit: .internationalUnit, doubleValue: LostInsulinEstimator.roundedDown(min(delivered, onBoard, input.maxBolus)))
     }
 
-    /// Books lost insulin, capped by `maximumLostInsulin(at:)` and split over the doses that delivered it, and
+    /// Books lost insulin, capped by `maximumLostInsulin(at:)` and spread over the doses that delivered it in
+    /// proportion to what each delivered — a leak loses the same share of everything that runs through it — and
     /// updates forecast and recommendation. Contacts no pod. Returns the entry, or nil when nothing could be booked.
     @discardableResult
     func bookLostInsulin(units: LoopQuantity, at date: Date, isAutomatic: Bool) async -> LostInsulinEntry? {
@@ -640,7 +641,7 @@ final class LoopDataManager: ObservableObject {
         let lostAt = min(date, bookedDate)
         let capped = min(units.doubleValue(for: .internationalUnit),
                          maximumLostInsulin(at: lostAt)?.doubleValue(for: .internationalUnit) ?? 0)
-        let portions = LostInsulinEstimator.take(capped, from: lostInsulinCandidates(lostFrom: lostAt))
+        let portions = LostInsulinEstimator.spread(capped, over: lostInsulinCandidates(lostFrom: lostAt))
         guard !portions.isEmpty, capped > 0 else {
             logger.default("Lost insulin not booked: nothing delivered that could have been lost from %{public}@", String(describing: lostAt))
             return nil
