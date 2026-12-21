@@ -20,14 +20,18 @@ public struct SimpleInsulinDose: InsulinDose {
     public var endDate: Date
     public var volume: Double
     public var insulinModel: LoopAlgorithm.InsulinModel
+    /// Entered by hand rather than reported by the pump: insulin given outside it (a pen, inhaled insulin), and
+    /// lost insulin. Lets lost insulin tell what ran through the cannula.
+    public var manuallyEntered: Bool
 
-    public init(deliveryType: InsulinDeliveryType, automatic: Bool, startDate: Date, endDate: Date, volume: Double, insulinModel: LoopAlgorithm.InsulinModel) {
+    public init(deliveryType: InsulinDeliveryType, automatic: Bool, startDate: Date, endDate: Date, volume: Double, insulinModel: LoopAlgorithm.InsulinModel, manuallyEntered: Bool = false) {
         self.deliveryType = deliveryType
         self.automatic = automatic
         self.startDate = startDate
         self.endDate = endDate
         self.volume = volume
         self.insulinModel = insulinModel
+        self.manuallyEntered = manuallyEntered
     }
 }
 
@@ -52,7 +56,8 @@ extension DoseEntry {
             startDate: startDate,
             endDate: endDate,
             volume: volume,
-            insulinModel: AlgorithmInsulinModel(model)
+            insulinModel: AlgorithmInsulinModel(model),
+            manuallyEntered: manuallyEntered
         )
     }
 }
@@ -91,7 +96,8 @@ extension SimpleInsulinDose {
             startDate: startDate,
             endDate: endDate,
             volume: trimmedVolume,
-            insulinModel: insulinModel
+            insulinModel: insulinModel,
+            manuallyEntered: manuallyEntered
         )
     }
 }

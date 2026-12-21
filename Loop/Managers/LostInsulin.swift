@@ -18,7 +18,11 @@ import LoopKit
 
 /// Insulin the pod delivered that never arrived.
 struct LostInsulinEntry: Hashable, Identifiable {
-    /// A part of the amount, at the time that part was delivered.
+    /// A part of the amount, at the time that part was delivered: a bolus, or one slice of a lasting dose.
+    ///
+    /// `units` is a plain number of U, not a `LoopQuantity`: the estimator's arithmetic (spread, deduction, share)
+    /// is all in U, and the stored format is a plain number. Totals are handed on as quantities
+    /// (`LostInsulinEntry.units`, `LostInsulinEstimate.units`).
     struct Portion: Hashable, Codable {
         /// When the pod delivered it
         var date: Date
@@ -38,7 +42,14 @@ struct LostInsulinEntry: Hashable, Identifiable {
     var bookedDate: Date
 
     var units: LoopQuantity {
-        LoopQuantity(unit: .internationalUnit, doubleValue: portions.reduce(0) { $0 + $1.units })
+        LoopQuantity(unit: .internationalUnit, doubleValue: portions.totalUnits)
+    }
+}
+
+extension Collection where Element == LostInsulinEntry.Portion {
+    /// In U
+    var totalUnits: Double {
+        reduce(0) { $0 + $1.units }
     }
 }
 
@@ -113,6 +124,30 @@ extension LostInsulinEntry {
         formatter.maximumFractionDigits = 2
         let number = formatter.string(from: NSNumber(value: units.doubleValue(for: .internationalUnit))) ?? ""
         return String(format: NSLocalizedString("%@ U", comment: "An amount of insulin (1: number of units)"), number)
+    }
+
+    /// The lost insulin of one half hour on the clock. The screens list these rather than the portions: an entry
+    /// spread over every candidate slice can have dozens of portions, most of them a hundredth of a unit.
+    struct HalfHour: Hashable {
+        var interval: DateInterval
+        var units: LoopQuantity
+    }
+
+    /// `portions` summed per half hour on the clock (:00 and :30 in `timeZone`), youngest first.
+    static func halfHours(of portions: [Portion], timeZone: TimeZone = .current) -> [HalfHour] {
+        let halfHour: TimeInterval = .minutes(30)
+        var units: [Date: Double] = [:]
+        for portion in portions {
+            let offset = TimeInterval(timeZone.secondsFromGMT(for: portion.date))
+            let localTime = portion.date.timeIntervalSince1970 + offset
+            let start = Date(timeIntervalSince1970: (localTime / halfHour).rounded(.down) * halfHour - offset)
+            units[start, default: 0] += portion.units
+        }
+        return units
+            .sorted { $0.key > $1.key }
+            .map { start, sum in
+                HalfHour(interval: DateInterval(start: start, duration: halfHour), units: LoopQuantity(unit: .internationalUnit, doubleValue: sum))
+            }
     }
 }
 
@@ -230,7 +265,7 @@ struct LostInsulinEstimate: Equatable {
     var portions: [LostInsulinEntry.Portion]
 
     var units: LoopQuantity {
-        LoopQuantity(unit: .internationalUnit, doubleValue: portions.reduce(0) { $0 + $1.units })
+        LoopQuantity(unit: .internationalUnit, doubleValue: portions.totalUnits)
     }
 }
 
@@ -268,6 +303,9 @@ enum LostInsulinEstimator {
     /// How far apart two delivery times may be and still count as the same one. A booked entry's portion times go
     /// through storage and back, so they return as the same instant but not necessarily to the last bit.
     static let timeTolerance: TimeInterval = 1
+    /// Floating-point noise. An amount in U at or below it counts as nothing, and a share or a rounding step within
+    /// it of a bound counts as on that bound.
+    static let negligible = 1e-9
 
     /// - Parameters:
     ///   - counteraction: The insulin counteraction of the lookback window.
@@ -312,14 +350,29 @@ enum LostInsulinEstimator {
             return nil
         }
 
-        let cap = min(
-            // Insulin that is no longer on board cannot be made up for now, whatever went missing earlier.
-            activeInsulin.doubleValue(for: .internationalUnit),
-            maxBolus.doubleValue(for: .internationalUnit)
+        let most = maximum(
+            delivered: candidates.totalUnits,
+            activeInsulin: activeInsulin.doubleValue(for: .internationalUnit),
+            maxBolus: maxBolus.doubleValue(for: .internationalUnit)
         )
-        let total = roundedDown(min(lost, cap))
-        guard total >= minimumUnits.doubleValue(for: .internationalUnit) - 1e-9 else { return nil }
+        guard let total = offered(lost, atMost: most) else { return nil }
         return LostInsulinEstimate(date: riseStart, portions: spread(total, over: candidates))
+    }
+
+    /// The most that can be booked as lost, in U, rounded down to `increment`: what the candidate doses delivered,
+    /// at most the insulin still active — insulin that has already acted cannot be made up for now, whatever went
+    /// missing earlier — and at most the maximum bolus. The estimate, the booking screen and every booking are held
+    /// to it.
+    static func maximum(delivered: Double, activeInsulin: Double, maxBolus: Double) -> Double {
+        roundedDown(max(0, min(delivered, activeInsulin, maxBolus)))
+    }
+
+    /// `units` held to every limit and rounded down to `increment`, or nil when that leaves less than `minimumUnits`,
+    /// which is not worth offering or booking on its own.
+    static func offered(_ units: Double, atMost limits: Double...) -> Double? {
+        let value = roundedDown(limits.reduce(units, min))
+        guard value >= minimumUnits.doubleValue(for: .internationalUnit) - negligible else { return nil }
+        return value
     }
 
     /// What the entered carbs explain over the interval of `rate`, in mg/dL/min.
@@ -338,7 +391,7 @@ enum LostInsulinEstimator {
 
     /// Down to `increment`; a value a rounding error below a step counts as the step.
     static func roundedDown(_ units: Double) -> Double {
-        (units / increment + 1e-9).rounded(.down) * increment
+        (units / increment + negligible).rounded(.down) * increment
     }
 
     /// The insulin that can have been lost at a leak starting at `date`: everything delivered from `deliveryWindow`
@@ -363,7 +416,7 @@ enum LostInsulinEstimator {
         for delivery in deliveries {
             if delivery.units.doubleValue(for: .internationalUnit) < 0 {
                 let units = -delivery.units(from: windowStart, to: now).doubleValue(for: .internationalUnit)
-                if units > 1e-9 {
+                if units > negligible {
                     booked.append(LostInsulinEntry.Portion(date: delivery.start, units: units))
                 }
             } else {
@@ -375,7 +428,7 @@ enum LostInsulinEstimator {
         // Youngest first. Every candidate gives up the same share of itself, so the order decides nothing about
         // the amount; it is the order the portions are shown and stored in.
         delivered.sort { $0.date > $1.date }
-        return dropping(booked, from: delivered)
+        return subtractingBooked(booked, from: delivered)
     }
 
     /// `portions` less `booked`, each booked amount taken off the portion at its own delivery time.
@@ -383,42 +436,43 @@ enum LostInsulinEstimator {
     /// Matching by time, rather than taking the booked total off the youngest end, is what keeps a dose delivered
     /// *after* a booking from being deducted in place of the dose that was actually booked. A booked amount that
     /// finds no portion at its time — the window start can cut a lasting dose's first slice at a different point
-    /// than it did when the booking was made — comes off the leading portions instead, so what is left to lose is
-    /// never overstated.
-    static func dropping(_ booked: [LostInsulinEntry.Portion], from portions: [LostInsulinEntry.Portion]) -> [LostInsulinEntry.Portion] {
+    /// than it did when the booking was made — comes off the youngest portions instead
+    /// (`droppingYoungest(_:from:)`), so what is left to lose is never overstated.
+    static func subtractingBooked(_ booked: [LostInsulinEntry.Portion], from portions: [LostInsulinEntry.Portion]) -> [LostInsulinEntry.Portion] {
         guard !booked.isEmpty else { return portions }
         var remaining = booked
         var result: [LostInsulinEntry.Portion] = []
         for portion in portions {
             var units = portion.units
             for index in remaining.indices {
-                guard units > 1e-9 else { break }
-                guard remaining[index].units > 1e-9,
+                guard units > negligible else { break }
+                guard remaining[index].units > negligible,
                       abs(remaining[index].date.timeIntervalSince(portion.date)) <= timeTolerance else { continue }
                 let taken = min(units, remaining[index].units)
                 units -= taken
                 remaining[index].units -= taken
             }
-            if units > 1e-9 {
+            if units > negligible {
                 result.append(LostInsulinEntry.Portion(date: portion.date, units: units))
             }
         }
-        return dropping(remaining.reduce(0) { $0 + max(0, $1.units) }, from: result)
+        return droppingYoungest(remaining.totalUnits, from: result)
     }
 
-    /// `portions` without their leading `units`, splitting the portion that straddles the cut.
-    static func dropping(_ units: Double, from portions: [LostInsulinEntry.Portion]) -> [LostInsulinEntry.Portion] {
-        guard units > 1e-9 else { return portions }
+    /// `portions`, youngest first, without their youngest `units`: whole portions from the front, and the portion
+    /// that straddles the cut split.
+    static func droppingYoungest(_ units: Double, from portions: [LostInsulinEntry.Portion]) -> [LostInsulinEntry.Portion] {
+        guard units > negligible else { return portions }
         var remaining = units
         var result: [LostInsulinEntry.Portion] = []
         for portion in portions {
-            guard remaining > 1e-9 else {
+            guard remaining > negligible else {
                 result.append(portion)
                 continue
             }
             let dropped = min(portion.units, remaining)
             remaining -= dropped
-            if portion.units - dropped > 1e-9 {
+            if portion.units - dropped > negligible {
                 result.append(LostInsulinEntry.Portion(date: portion.date, units: portion.units - dropped))
             }
         }
@@ -431,12 +485,12 @@ enum LostInsulinEstimator {
     /// fraction of itself rather than the youngest being emptied first. The fraction never exceeds 1, so no
     /// delivery time ever gives up more than it delivered and insulin on board cannot be driven below zero.
     static func spread(_ units: Double, over portions: [LostInsulinEntry.Portion]) -> [LostInsulinEntry.Portion] {
-        let delivered = portions.reduce(0) { $0 + $1.units }
-        guard units > 1e-9, delivered > 1e-9 else { return [] }
+        let delivered = portions.totalUnits
+        guard units > negligible, delivered > negligible else { return [] }
         let fraction = min(1, units / delivered)
         return portions.compactMap { portion in
             let lost = portion.units * fraction
-            return lost > 1e-9 ? LostInsulinEntry.Portion(date: portion.date, units: lost) : nil
+            return lost > negligible ? LostInsulinEntry.Portion(date: portion.date, units: lost) : nil
         }
     }
 
@@ -457,12 +511,26 @@ enum LostInsulinEstimator {
         }
         guard shown > 0 else { return nil }
         let share = missingEffect / shown
-        guard share <= 1 + 1e-9 else { return nil }
-        return min(share, 1) * candidates.reduce(0) { $0 + $1.units }
+        guard share <= 1 + negligible else { return nil }
+        return min(share, 1) * candidates.totalUnits
     }
 }
 
 extension InsulinEffectMonitorInput.Delivery {
+    /// A dose of the loop cycle's input; lost insulin is negative.
+    init(_ dose: SimpleInsulinDose) {
+        self.init(start: dose.startDate, end: dose.endDate, units: LoopQuantity(unit: .internationalUnit, doubleValue: dose.volume))
+    }
+
+    /// The doses a leak at the pod can concern: what the pump delivered, and lost insulin already booked (negative),
+    /// so that it is deducted. Insulin entered by hand — a pen, inhaled insulin — never ran through the cannula, so
+    /// it is never a candidate. It stays in insulin on board as usual.
+    static func throughThePump(_ doses: [SimpleInsulinDose]) -> [Self] {
+        doses
+            .filter { !$0.manuallyEntered || $0.isLostInsulin }
+            .map { Self($0) }
+    }
+
     /// The part of `units` within the interval, in proportion to time. A dose with no duration counts only if it falls inside.
     func units(from start: Date, to end: Date) -> LoopQuantity {
         let total = units.doubleValue(for: .internationalUnit)
@@ -478,7 +546,9 @@ extension InsulinEffectMonitorInput.Delivery {
     }
 
     /// The part within the interval, cut into slices of `sliceDuration`, each dated at its start. The slices are
-    /// anchored at the dose's own start, so the same dose always yields the same slices whatever window asks for it.
+    /// anchored at the dose's own start, so windows that begin on a slice boundary or before the dose yield the same
+    /// slices. A window that begins inside a slice cuts it short and dates the rest at the window's start, which is
+    /// why booked loss that finds no portion at its time falls back to `droppingYoungest(_:from:)`.
     func slices(from start: Date, to end: Date) -> [LostInsulinEntry.Portion] {
         let total = units.doubleValue(for: .internationalUnit)
         let duration = self.end.timeIntervalSince(self.start)
@@ -530,14 +600,9 @@ enum LostInsulinAutoBooking {
             .filter { $0.bookedDate > periodStart }
             .reduce(0) { $0 + $1.units.doubleValue(for: .internationalUnit) }
         let remaining = settings.automaticBookingMaximumPerPeriod.doubleValue(for: .internationalUnit) - bookedInPeriod
-        let units = LostInsulinEstimator.roundedDown(min(
+        return LostInsulinEstimator.offered(
             estimate.units.doubleValue(for: .internationalUnit),
-            settings.automaticBookingMaximumPerBooking.doubleValue(for: .internationalUnit),
-            remaining
-        ))
-        guard units >= LostInsulinEstimator.minimumUnits.doubleValue(for: .internationalUnit) - 1e-9 else {
-            return nil
-        }
-        return LoopQuantity(unit: .internationalUnit, doubleValue: units)
+            atMost: settings.automaticBookingMaximumPerBooking.doubleValue(for: .internationalUnit), remaining
+        ).map { LoopQuantity(unit: .internationalUnit, doubleValue: $0) }
     }
 }

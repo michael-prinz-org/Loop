@@ -8,6 +8,7 @@
 
 import LoopKit
 import LoopKitUI
+import LoopUI
 import SwiftUI
 
 struct InsulinDeliveryLogEventRow: View {
@@ -96,7 +97,8 @@ struct InsulinDeliveryLogEventRow: View {
             Image(systemName: "drop.triangle.fill")
                 .resizable()
                 .scaledToFit()
-                .foregroundStyle(Color.orange)
+                // The dose chart's colour for lost insulin, not the insulin orange of a bolus
+                .foregroundStyle(Color.lostInsulinTintColor)
                 .frame(width: 24, height: 24)
         }
     }

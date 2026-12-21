@@ -1771,15 +1771,15 @@ final class StatusTableViewController: LoopChartsTableViewController {
 
     /// After booking lost insulin, the bolus screen opens with Loop's recommendation, which now includes it.
     func presentInsulinEffectDetail() {
-        let loopManager: LoopDataManager = self.loopManager
+        let lostInsulin = loopManager.lostInsulin
         let detailView = InsulinEffectDetailView(
             assessment: loopManager.insulinEffectAssessment,
-            maximumLostInsulin: { loopManager.maximumLostInsulin(at: $0) },
-            lostInsulinCandidates: { loopManager.lostInsulinCandidates(lostFrom: $0) },
+            maximumLostInsulin: { lostInsulin.maximum(at: $0) },
+            lostInsulinCandidates: { lostInsulin.candidates(lostFrom: $0) },
             onBookLostInsulin: { [weak self] units, date in
                 self?.dismiss(animated: true) {
                     Task { @MainActor in
-                        guard await loopManager.bookLostInsulin(units: units, at: date, isAutomatic: false) != nil else { return }
+                        guard await lostInsulin.book(units: units, at: date, isAutomatic: false) != nil else { return }
                         self?.presentBolusScreen()
                     }
                 }
@@ -2314,7 +2314,7 @@ final class StatusTableViewController: LoopChartsTableViewController {
             } else {
                 rotateTimer?.invalidate()
                 rotateTimer = Timer.scheduledTimer(withTimeInterval: rotateTimerTimeout, repeats: false) { [weak self] _ in
-                    Task { @MainActor in
+                    Task { @MainActor [weak self] in
                         self?.rotateCount = 0
                         self?.rotateTimer?.invalidate()
                         self?.rotateTimer = nil

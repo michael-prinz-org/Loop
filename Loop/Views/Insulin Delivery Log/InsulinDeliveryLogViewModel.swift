@@ -168,13 +168,13 @@ class InsulinDeliveryLogViewModel {
     }
 
     func deleteLostInsulin(_ entry: LostInsulinEntry) async {
-        await loopDataManager.deleteLostInsulin(entry)
+        await loopDataManager.lostInsulin.delete(entry)
         await fetchData()
     }
 
     /// Lost insulin is not a pump record: it comes from its own store, so the log shows it alongside the doses.
     private func handleLostInsulinEvents(since startDate: Date, _ events: inout [InsulinDeliveryLogEvent]) {
-        for entry in loopDataManager.lostInsulinEntries(since: startDate) {
+        for entry in loopDataManager.lostInsulinStore.entries(from: startDate) {
             events.append(InsulinDeliveryLogEvent(id: LostInsulinEntry.syncIdentifierPrefix + entry.id.uuidString, type: .lostInsulin(entry), date: entry.date))
         }
     }

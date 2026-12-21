@@ -60,6 +60,37 @@ private final class StubDoseStore: DoseStoreProtocol {
     var lastAddedPumpData = Date(timeIntervalSince1970: 42)
 }
 
+/// Stands in for LoopDataManager: a fixed loop cycle, and a count of what was booked or deleted.
+@MainActor
+private final class FakeLostInsulinHost: LostInsulinManagerHost {
+    var lostInsulinCycleState: LostInsulinCycleState?
+    var pumpInsulinType: InsulinType? = .novolog
+    private(set) var changes = 0
+
+    init(_ state: LostInsulinCycleState?) {
+        lostInsulinCycleState = state
+    }
+
+    func lostInsulinDidChange() async {
+        changes += 1
+    }
+}
+
+/// Records the notifications instead of sending them.
+@MainActor
+private final class RecordingNotifier: LostInsulinNotifier {
+    private(set) var suggested: [Double] = []
+    private(set) var reported: [Double] = []
+
+    func suggestBooking(units: LoopQuantity, lostAt date: Date) {
+        suggested.append(units.doubleValue(for: .internationalUnit))
+    }
+
+    func reportAutomaticBooking(units: LoopQuantity, lostAt date: Date) {
+        reported.append(units.doubleValue(for: .internationalUnit))
+    }
+}
+
 final class LostInsulinTests: XCTestCase {
     private let now = Date(timeIntervalSince1970: 1_699_920_000)
 
@@ -101,6 +132,29 @@ final class LostInsulinTests: XCTestCase {
     ) -> [LostInsulinEntry.Portion] {
         LostInsulinEstimator.candidatePortions(
             lostFrom: minutesAgo(minutes), deliveries: deliveries, insulinModel: model, now: now
+        )
+    }
+
+    /// A store of its own per test, empty
+    private func emptyStore(_ name: String = #function) throws -> LostInsulinStore {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defaults.removePersistentDomain(forName: name)
+        return LostInsulinStore(defaults: defaults)
+    }
+
+    @MainActor
+    private func lostInsulinManager(_ host: FakeLostInsulinHost, store: LostInsulinStore) -> LostInsulinManager {
+        let now = self.now
+        return LostInsulinManager(store: store, host: host, now: { now })
+    }
+
+    /// A 5 U bolus three hours ago and a 1.5 U bolus 100 minutes ago, each with 40 % of its effect shown.
+    private func cycleState(activeInsulin: Double = 10, maxBolus: Double = 10) -> LostInsulinCycleState {
+        LostInsulinCycleState(
+            deliveries: [bolus(5, minutesAgo: 180), bolus(1.5, minutesAgo: 100)],
+            insulinModel: FixedInsulinModel(remaining: 0.6),
+            activeInsulin: activeInsulin,
+            maxBolus: maxBolus
         )
     }
 
@@ -347,19 +401,19 @@ final class LostInsulinTests: XCTestCase {
         XCTAssertEqual(pool.reduce(0) { $0 + $1.units }, 3, accuracy: 1e-9)
     }
 
-    func testDroppingBookedPortionsMatchesWithinASecond() {
+    func testSubtractingBookedPortionsMatchesWithinASecond() {
         let portions = [
             LostInsulinEntry.Portion(date: minutesAgo(20), units: 2),
             LostInsulinEntry.Portion(date: minutesAgo(40), units: 2)
         ]
         // Half a second off is the same delivery; a minute off is not
-        let near = LostInsulinEstimator.dropping(
+        let near = LostInsulinEstimator.subtractingBooked(
             [LostInsulinEntry.Portion(date: minutesAgo(40).addingTimeInterval(0.5), units: 1)], from: portions
         )
         XCTAssertEqual(near.map(\.date), [minutesAgo(20), minutesAgo(40)])
         XCTAssertEqual(near.map(\.units), [2, 1])
         // Unmatched, so it comes off the youngest end instead
-        let far = LostInsulinEstimator.dropping(
+        let far = LostInsulinEstimator.subtractingBooked(
             [LostInsulinEntry.Portion(date: minutesAgo(41), units: 1)], from: portions
         )
         XCTAssertEqual(far.map(\.date), [minutesAgo(20), minutesAgo(40)])
@@ -436,30 +490,34 @@ final class LostInsulinTests: XCTestCase {
     /// The reason an entry's portions carry their own times: subtracted where the insulin was delivered, each
     /// negative decays in step with the dose it cancels and can never outrun it. Dated at the leak instead — well
     /// after the delivery — it outlives that dose and digs insulin on board below zero.
-    func testInsulinOnBoardNeverGoesBelowZeroWhenPortionsSitAtTheDelivery() {
+    ///
+    /// The entry is the one the app books, through `LostInsulinManager.book`, not one built by hand.
+    @MainActor
+    func testInsulinOnBoardNeverGoesBelowZeroAfterABooking() async throws {
         let model = LoopAlgorithm.ExponentialInsulinModelPreset.rapidActingAdult
         let older = minutesAgo(180)
         let younger = minutesAgo(100)
-        let entry = LostInsulinEntry(
-            id: UUID(),
-            // The leak is taken to have started long after both doses were delivered
-            date: minutesAgo(60),
-            portions: [
-                LostInsulinEntry.Portion(date: younger, units: 1.5),
-                LostInsulinEntry.Portion(date: older, units: 0.65)
-            ],
-            insulinType: .novolog,
-            isAutomatic: true,
-            bookedDate: now
-        )
+        // The leak is taken to have started long after both doses were delivered
+        let leak = minutesAgo(60)
+        let host = FakeLostInsulinHost(LostInsulinCycleState(
+            deliveries: [bolus(5, minutesAgo: 180), bolus(1.5, minutesAgo: 100)],
+            insulinModel: model, activeInsulin: 10, maxBolus: 10
+        ))
+        let manager = lostInsulinManager(host, store: try emptyStore())
+        let booked = await manager.book(units: units(2.15), at: leak, isAutomatic: true)
+        let entry = try XCTUnwrap(booked)
+        XCTAssertEqual(entry.date, leak)
+
         func dose(_ volume: Double, at date: Date) -> LoopAlgorithm.BasalRelativeDose {
             LoopAlgorithm.BasalRelativeDose(type: .bolus, startDate: date, endDate: date, volume: volume, insulinModel: model)
         }
         let delivered = [dose(5, at: older), dose(1.5, at: younger)]
 
-        // The negative boluses the entry actually produces sit at the deliveries, not at the leak
+        // The negative boluses the booking produces sit at the deliveries, not at the leak, the same share of each
+        let volumes = entry.doseEntries.map(\.volume)
         XCTAssertEqual(entry.doseEntries.map(\.startDate), [younger, older])
-        XCTAssertEqual(entry.doseEntries.map(\.volume), [-1.5, -0.65])
+        XCTAssertEqual(volumes.reduce(0, +), -2.15, accuracy: 1e-9)
+        XCTAssertEqual(volumes[0] / 1.5, volumes[1] / 5, accuracy: 1e-9)
 
         let asBooked = delivered + entry.doseEntries.map { dose($0.volume, at: $0.startDate) }
         // Dating every portion at the leak instead, the amounts unchanged
@@ -633,6 +691,239 @@ final class LostInsulinTests: XCTestCase {
         var settings = automaticSettings
         settings.isEnabled = false
         XCTAssertNil(autoUnits(assessment(), settings: settings))
+    }
+
+    // MARK: - Booking
+
+    /// A leak loses the same share of everything that runs through it, so a booking takes that share of every
+    /// candidate, at the candidate's own delivery time.
+    @MainActor
+    func testBookingTakesTheSameShareOfEveryCandidate() async throws {
+        let host = FakeLostInsulinHost(cycleState())
+        let store = try emptyStore()
+        let manager = lostInsulinManager(host, store: store)
+        let booked = await manager.book(units: units(1.3), at: minutesAgo(60), isAutomatic: false)
+        let entry = try XCTUnwrap(booked)
+        // 1.3 of the 6.5 U delivered is a fifth of each dose
+        XCTAssertEqual(entry.date, minutesAgo(60))
+        XCTAssertEqual(entry.portions.map(\.date), [minutesAgo(100), minutesAgo(180)])
+        XCTAssertEqual(entry.portions[0].units, 0.3, accuracy: 1e-9)
+        XCTAssertEqual(entry.portions[1].units, 1, accuracy: 1e-9)
+        XCTAssertFalse(entry.isAutomatic)
+        XCTAssertEqual(entry.insulinType, .novolog)
+        XCTAssertEqual(entry.bookedDate, now)
+        XCTAssertEqual(store.entries, [entry])
+        XCTAssertEqual(host.changes, 1)
+    }
+
+    @MainActor
+    func testBookingIsHeldToTheMaximum() async throws {
+        // What the candidates delivered
+        let deliveredHost = FakeLostInsulinHost(cycleState())
+        let delivered = lostInsulinManager(deliveredHost, store: try emptyStore())
+        XCTAssertEqual(try XCTUnwrap(unitsValue(delivered.maximum(at: minutesAgo(60)))), 6.5, accuracy: 1e-9)
+        let bookedEverything = await delivered.book(units: units(99), at: minutesAgo(60), isAutomatic: false)
+        let everything = try XCTUnwrap(bookedEverything)
+        XCTAssertEqual(everything.portions.count, 2)
+        XCTAssertEqual(everything.portions[0].units, 1.5, accuracy: 1e-9)
+        XCTAssertEqual(everything.portions[1].units, 5, accuracy: 1e-9)
+
+        // The insulin still active
+        let activeHost = FakeLostInsulinHost(cycleState(activeInsulin: 1))
+        let active = lostInsulinManager(activeHost, store: try emptyStore("\(#function)-active"))
+        XCTAssertEqual(try XCTUnwrap(unitsValue(active.maximum(at: minutesAgo(60)))), 1, accuracy: 1e-9)
+        let bookedCapped = await active.book(units: units(3), at: minutesAgo(60), isAutomatic: false)
+        let capped = try XCTUnwrap(bookedCapped)
+        XCTAssertEqual(try XCTUnwrap(unitsValue(capped.units)), 1, accuracy: 1e-9)
+
+        // The maximum bolus
+        let maxBolusHost = FakeLostInsulinHost(cycleState(maxBolus: 2))
+        let maxBolus = lostInsulinManager(maxBolusHost, store: try emptyStore("\(#function)-maxBolus"))
+        XCTAssertEqual(try XCTUnwrap(unitsValue(maxBolus.maximum(at: minutesAgo(60)))), 2, accuracy: 1e-9)
+    }
+
+    func testMaximumIsRoundedDownAndNeverNegative() {
+        XCTAssertEqual(LostInsulinEstimator.maximum(delivered: 6.5, activeInsulin: 1.234, maxBolus: 10), 1.2, accuracy: 1e-9)
+        XCTAssertEqual(LostInsulinEstimator.maximum(delivered: 6.5, activeInsulin: -1, maxBolus: 10), 0)
+    }
+
+    @MainActor
+    func testNothingIsBookedBeforeTheFirstLoopCycle() async throws {
+        let host = FakeLostInsulinHost(nil)
+        let store = try emptyStore()
+        let manager = lostInsulinManager(host, store: store)
+        XCTAssertNil(manager.maximum(at: minutesAgo(60)))
+        XCTAssertEqual(manager.candidates(lostFrom: minutesAgo(60)), [])
+        let booked = await manager.book(units: units(1), at: minutesAgo(60), isAutomatic: false)
+        XCTAssertNil(booked)
+        XCTAssertEqual(store.entries, [])
+        XCTAssertEqual(host.changes, 0)
+    }
+
+    /// The estimate and the booking compute the candidates separately; booking an estimate as it stands must take
+    /// the insulin off exactly where the estimate said.
+    @MainActor
+    func testABookedEstimateIsTakenOffWhereTheEstimateSaid() async throws {
+        let state = cycleState()
+        // 1 mg/dL/min beyond the carbs for 60 min at 40 mg/dL/U is 1.5 U of missing effect; the 6.5 U delivered
+        // would have shown 2.6 U, so the share is 0.577 and 3.75 U were lost
+        let estimated = try XCTUnwrap(estimate(counteraction: Array(repeating: 2, count: 12), deliveries: state.deliveries))
+        XCTAssertEqual(try XCTUnwrap(unitsValue(estimated.units)), 3.75, accuracy: 1e-9)
+
+        let host = FakeLostInsulinHost(state)
+        let manager = lostInsulinManager(host, store: try emptyStore())
+        let booked = await manager.book(units: estimated.units, at: estimated.date, isAutomatic: true)
+        let entry = try XCTUnwrap(booked)
+        XCTAssertEqual(entry.date, estimated.date)
+        XCTAssertEqual(entry.portions.map(\.date), estimated.portions.map(\.date))
+        for (bookedPortion, estimatedPortion) in zip(entry.portions, estimated.portions) {
+            XCTAssertEqual(bookedPortion.units, estimatedPortion.units, accuracy: 1e-9)
+        }
+    }
+
+    @MainActor
+    func testDeletingAnEntry() async throws {
+        let host = FakeLostInsulinHost(cycleState())
+        let store = try emptyStore()
+        let manager = lostInsulinManager(host, store: store)
+        let booked = await manager.book(units: units(1), at: minutesAgo(60), isAutomatic: false)
+        let entry = try XCTUnwrap(booked)
+        await manager.delete(entry)
+        XCTAssertEqual(store.entries, [])
+        XCTAssertEqual(host.changes, 2)
+    }
+
+    // MARK: - Insulin entered by hand
+
+    /// A pen or inhaled dose never ran through the cannula, so a leak cannot have swallowed it. Lost insulin is
+    /// entered by hand too, and must stay, or loss already booked would be booked again.
+    func testInsulinEnteredByHandIsNoCandidate() {
+        let model = FixedInsulinModel(remaining: 0.6)
+        func dose(_ volume: Double, minutesAgo minutes: Double, byHand: Bool) -> SimpleInsulinDose {
+            SimpleInsulinDose(deliveryType: .bolus, automatic: false, startDate: minutesAgo(minutes), endDate: minutesAgo(minutes),
+                              volume: volume, insulinModel: model, manuallyEntered: byHand)
+        }
+        let doses = [
+            dose(2, minutesAgo: 120, byHand: false),
+            // a pen
+            dose(3, minutesAgo: 90, byHand: true),
+            // lost insulin already booked from the pump's bolus
+            dose(-0.5, minutesAgo: 120, byHand: true)
+        ]
+        let deliveries = InsulinEffectMonitorInput.Delivery.throughThePump(doses)
+        XCTAssertEqual(deliveries.map(\.start), [minutesAgo(120), minutesAgo(120)])
+        XCTAssertEqual(deliveries.map { unitsValue($0.units) }, [2, -0.5])
+        // Only what is left of the pump's bolus can still be lost
+        XCTAssertEqual(candidates(lostFrom: 60, deliveries: deliveries).map(\.units), [1.5])
+        // The mark survives trimming the dose to a window
+        XCTAssertTrue(dose(3, minutesAgo: 90, byHand: true).trimmed(to: now).manuallyEntered)
+    }
+
+    // MARK: - After each loop cycle
+
+    /// A manager with its own store and notification time, and a recorder for its notifications.
+    @MainActor
+    private func handlingManager(_ host: FakeLostInsulinHost, notifier: RecordingNotifier, name: String = #function) throws -> LostInsulinManager {
+        let suite = "\(name)-defaults"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defaults.removePersistentDomain(forName: suite)
+        let now = self.now
+        return LostInsulinManager(store: try emptyStore(name), host: host, now: { now }, defaults: defaults, notifier: notifier)
+    }
+
+    @MainActor
+    func testAutomaticBookingBooksAndReportsIt() async throws {
+        let host = FakeLostInsulinHost(cycleState())
+        let notifier = RecordingNotifier()
+        let manager = try handlingManager(host, notifier: notifier)
+        let booking = manager.handle(assessment(), settings: automaticSettings)
+        XCTAssertNotNil(booking)
+        await booking?.value
+        // The 2 U estimate, held to the 1.5 U a single automatic booking may take
+        XCTAssertEqual(host.changes, 1)
+        XCTAssertEqual(notifier.reported.count, 1)
+        XCTAssertEqual(notifier.reported.first ?? 0, 1.5, accuracy: 1e-9)
+        XCTAssertEqual(notifier.suggested, [])
+    }
+
+    /// Issue #4 item 12: when automatic booking is on but does not book, the user is told instead of nothing.
+    @MainActor
+    func testAnAutomaticBookingThatBooksNothingSuggestsBookingInstead() async throws {
+        // No loop cycle to book from, so the booking itself finds nothing
+        let host = FakeLostInsulinHost(nil)
+        let notifier = RecordingNotifier()
+        let manager = try handlingManager(host, notifier: notifier)
+        await manager.handle(assessment(), settings: automaticSettings)?.value
+        XCTAssertEqual(host.changes, 0)
+        XCTAssertEqual(notifier.reported, [])
+        XCTAssertEqual(notifier.suggested, [2])
+    }
+
+    @MainActor
+    func testAnAutomaticBookingBlockedByALimitSuggestsBookingInstead() throws {
+        let host = FakeLostInsulinHost(cycleState())
+        let notifier = RecordingNotifier()
+        let manager = try handlingManager(host, notifier: notifier)
+        // Below the glucose threshold of the automatic booking
+        XCTAssertNil(manager.handle(assessment(glucose: 150), settings: automaticSettings))
+        XCTAssertEqual(notifier.suggested, [2])
+    }
+
+    @MainActor
+    func testSuggestionsAreSpacedOut() throws {
+        let notifier = RecordingNotifier()
+        let host = FakeLostInsulinHost(cycleState())
+        let manager = try handlingManager(host, notifier: notifier)
+        manager.handle(assessment(), settings: InsulinEffectMonitorSettings())
+        manager.handle(assessment(), settings: InsulinEffectMonitorSettings())
+        XCTAssertEqual(notifier.suggested, [2])
+    }
+
+    @MainActor
+    func testNoSuggestionWhenSwitchedOffOrBelowTheLevel() throws {
+        let host = FakeLostInsulinHost(cycleState())
+
+        var off = InsulinEffectMonitorSettings()
+        off.lostInsulinNotificationsEnabled = false
+        let offNotifier = RecordingNotifier()
+        try handlingManager(host, notifier: offNotifier, name: "\(#function)-off").handle(assessment(), settings: off)
+        XCTAssertEqual(offNotifier.suggested, [])
+
+        var attentionOnly = InsulinEffectMonitorSettings()
+        attentionOnly.lostInsulinNotificationLevel = .attention
+        let levelNotifier = RecordingNotifier()
+        try handlingManager(host, notifier: levelNotifier, name: "\(#function)-level").handle(assessment(level: .watch), settings: attentionOnly)
+        XCTAssertEqual(levelNotifier.suggested, [])
+    }
+
+    // MARK: - Half hours
+
+    /// The screens list an entry per half hour on the clock: dozens of basal slices would be unreadable.
+    func testPortionsAreSummedPerHalfHourOnTheClock() throws {
+        // `now` is midnight UTC
+        let portions = [
+            LostInsulinEntry.Portion(date: minutesAgo(5), units: 0.2),
+            LostInsulinEntry.Portion(date: minutesAgo(30), units: 0.3),
+            LostInsulinEntry.Portion(date: minutesAgo(31), units: 0.5),
+            LostInsulinEntry.Portion(date: minutesAgo(65), units: 0.1)
+        ]
+        let utc = try XCTUnwrap(TimeZone(identifier: "UTC"))
+        let halfHours = LostInsulinEntry.halfHours(of: portions, timeZone: utc)
+        // Youngest first; a portion right on the half hour opens it
+        XCTAssertEqual(halfHours.map(\.interval.start), [minutesAgo(30), minutesAgo(60), minutesAgo(90)])
+        XCTAssertTrue(halfHours.allSatisfy { $0.interval.duration == .minutes(30) })
+        let sums = halfHours.compactMap { unitsValue($0.units) }
+        XCTAssertEqual(sums.count, 3)
+        XCTAssertEqual(sums[0], 0.5, accuracy: 1e-9)
+        XCTAssertEqual(sums[1], 0.5, accuracy: 1e-9)
+        XCTAssertEqual(sums[2], 0.1, accuracy: 1e-9)
+
+        // On the local clock: India is 5:30 ahead, so its half hours fall on the same instants; Nepal is 5:45 ahead,
+        // so midnight UTC is 5:45 there and the youngest half hour began at 5:30, a quarter of an hour earlier
+        let india = try XCTUnwrap(TimeZone(identifier: "Asia/Kolkata"))
+        XCTAssertEqual(LostInsulinEntry.halfHours(of: portions, timeZone: india), halfHours)
+        let nepal = try XCTUnwrap(TimeZone(identifier: "Asia/Kathmandu"))
+        XCTAssertEqual(LostInsulinEntry.halfHours(of: portions, timeZone: nepal).first?.interval.start, minutesAgo(15))
     }
 
     // MARK: - Adjusted dose store

@@ -68,10 +68,10 @@ struct LostInsulinBookingView: View {
         LoopQuantity(unit: .internationalUnit, doubleValue: amount)
     }
 
-    /// When the oldest insulin that the entered amount would be taken from was delivered. The amount is spread over
-    /// every candidate, so this is the oldest of them whatever the amount.
-    private var drawnFrom: Date? {
-        LostInsulinEstimator.spread(enteredAmount, over: candidates(date)).map(\.date).min()
+    /// Where the entered amount would be taken from, per half hour, youngest first. Empty while nothing valid is entered.
+    private var takenOff: [LostInsulinEntry.HalfHour] {
+        guard enteredAmount > 0, !isMoreThanPossible else { return [] }
+        return LostInsulinEntry.halfHours(of: LostInsulinEstimator.spread(enteredAmount, over: candidates(date)))
     }
 
     private var footer: String {
@@ -79,7 +79,7 @@ struct LostInsulinBookingView: View {
             return NSLocalizedString("Waiting for the next loop cycle: until it has run, Loop does not know which doses could have been lost.", comment: "Footer of the lost insulin booking screen before the first loop cycle")
         }
         return String(
-            format: NSLocalizedString("At most %1$@: never more than what the pod delivered from 3 hours before that time until now, the insulin still active, or the maximum bolus. Insulin given in the last half hour or so is left out — it has not had time to show whether it arrived, and booking it would only cancel a correction you just gave. The amount is spread over the remaining doses in proportion to what each delivered, because a leak loses the same share of everything that runs through it, so active insulin drops by exactly what those doses still hold. After booking, the bolus screen opens with Loop's recommendation, which then includes the lost insulin.", comment: "Footer of the lost insulin booking screen (1: largest amount that can be booked)"),
+            format: NSLocalizedString("At most %1$@: never more than what the pod delivered from 3 hours before that time until now, the insulin still active, or the maximum bolus. Insulin given in the last half hour or so is left out — it has not had time to show whether it arrived, and booking it would only cancel a correction you just gave. The amount is spread over the remaining doses in proportion to what each delivered, because a leak loses the same share of everything that runs through it, so active insulin drops by that same share of what those doses still hold. After booking, the bolus screen opens with Loop's recommendation, which then includes the lost insulin.", comment: "Footer of the lost insulin booking screen (1: largest amount that can be booked)"),
             LostInsulinEntry.formatted(units(maximumAmount))
         )
     }
@@ -102,14 +102,12 @@ struct LostInsulinBookingView: View {
                         ))
                         .font(.callout)
                         .foregroundColor(.critical)
-                    } else if let drawnFrom, enteredAmount > 0 {
-                        HStack {
-                            Text(NSLocalizedString("Taken off doses since", comment: "Label of the oldest dose a lost insulin booking draws on"))
-                            Spacer()
-                            Text(drawnFrom.formatted(date: .omitted, time: .shortened))
-                                .foregroundColor(.secondary)
-                        }
                     }
+                }
+
+                let takenOff = self.takenOff
+                if !takenOff.isEmpty {
+                    LostInsulinTakenOffSection(halfHours: takenOff)
                 }
 
                 Section {
@@ -177,12 +175,14 @@ struct LostInsulinEntryDetailView: View {
         List {
             Section(footer: Text(NSLocalizedString("Delivered by the pod but never arrived. Loop leaves it out of active insulin. Deleting it counts the insulin as active again.", comment: "Footer of a lost insulin entry"))) {
                 row(NSLocalizedString("Amount", comment: "Label of the lost insulin amount"), LostInsulinEntry.formatted(entry.units))
-                row(NSLocalizedString("Lost at", comment: "Label of the time the insulin was lost"), entry.date.formatted(date: .abbreviated, time: .shortened))
+                row(NSLocalizedString("Leaking since", comment: "Label of the time from which insulin was lost"), entry.date.formatted(date: .abbreviated, time: .shortened))
                 row(NSLocalizedString("Booked", comment: "Label of the time lost insulin was booked"), entry.bookedDate.formatted(date: .abbreviated, time: .shortened))
                 row(NSLocalizedString("Booked by", comment: "Label of who booked lost insulin"), entry.isAutomatic
                     ? NSLocalizedString("Automatic booking", comment: "Lost insulin booked automatically")
                     : NSLocalizedString("You", comment: "Lost insulin booked by the user"))
             }
+
+            LostInsulinTakenOffSection(halfHours: LostInsulinEntry.halfHours(of: entry.portions))
 
             Section {
                 Button(role: .destructive) {
@@ -215,6 +215,32 @@ struct LostInsulinEntryDetailView: View {
             Spacer()
             Text(value)
                 .foregroundColor(.secondary)
+        }
+    }
+}
+
+/// When the lost insulin was delivered and how much of it, per half hour. It is taken off there: an entry subtracts
+/// each part at its own delivery time, not at the time the leak began.
+private struct LostInsulinTakenOffSection: View {
+    let halfHours: [LostInsulinEntry.HalfHour]
+
+    private static let intervalFormatter: DateIntervalFormatter = {
+        let formatter = DateIntervalFormatter()
+        formatter.dateStyle = .none
+        formatter.timeStyle = .short
+        return formatter
+    }()
+
+    var body: some View {
+        Section(header: Text(NSLocalizedString("Taken Off Delivered Insulin", comment: "Header of the list of half hours that lost insulin is taken off"))) {
+            ForEach(halfHours, id: \.self) { halfHour in
+                HStack {
+                    Text(Self.intervalFormatter.string(from: halfHour.interval) ?? "")
+                    Spacer()
+                    Text(LostInsulinEntry.formatted(halfHour.units))
+                        .foregroundColor(.secondary)
+                }
+            }
         }
     }
 }

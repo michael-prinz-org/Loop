@@ -390,9 +390,7 @@ extension InsulinEffectMonitorInput {
             insulinOnBoard: output.activeInsulin.map { LoopQuantity(unit: .internationalUnit, doubleValue: $0) },
             carbsOnBoard: output.activeCarbs.map { LoopQuantity(unit: .gram, doubleValue: $0) },
             insulinSensitivity: input.sensitivityMgdlPerUnit.closestPrior(to: now).map { LoopQuantity(unit: .milligramsPerDeciliterPerInternationalUnit, doubleValue: $0.value) },
-            deliveries: input.doses
-                .filter { $0.endDate >= start.addingTimeInterval(-LostInsulinEstimator.deliveryWindow) }
-                .map { Delivery(start: $0.startDate, end: $0.endDate, units: LoopQuantity(unit: .internationalUnit, doubleValue: $0.volume)) },
+            deliveries: Delivery.throughThePump(input.doses.filter { $0.endDate >= start.addingTimeInterval(-LostInsulinEstimator.deliveryWindow) }),
             maxBolus: LoopQuantity(unit: .internationalUnit, doubleValue: input.maxBolus),
             insulinModel: input.recommendationInsulinModel
         )

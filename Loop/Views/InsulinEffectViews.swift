@@ -147,7 +147,7 @@ struct InsulinEffectDetailView: View {
     private var lostInsulinSection: some View {
         let footer = assessment.lostInsulin == nil
             ? NSLocalizedString("Insulin that leaked out never arrived. Booking it takes it out of active insulin, so Loop doses for it. Book only what you are sure did not arrive.", comment: "Footer of the lost insulin section without an estimate")
-            : NSLocalizedString("Estimated from the rise that neither insulin nor the entered carbs explain, matched against the insulin actually delivered since the leak, and never more than the insulin still active. It errs low and cannot tell lost insulin apart from missing carbs, stress or illness. Booking takes it out of active insulin, so Loop doses for it.", comment: "Footer of the lost insulin section with an estimate")
+            : NSLocalizedString("Estimated from the rise that neither insulin nor the entered carbs explain, matched against the insulin delivered from 3 hours before the leak until now, and never more than the insulin still active or the maximum bolus. It errs low and cannot tell lost insulin apart from missing carbs, stress or illness. Booking takes it out of active insulin, so Loop doses for it.", comment: "Footer of the lost insulin section with an estimate")
         return Section(header: Text(NSLocalizedString("Lost Insulin", comment: "Header of the lost insulin section")), footer: Text(footer)) {
             if let estimate = assessment.lostInsulin {
                 HStack {
@@ -205,13 +205,26 @@ struct InsulinEffectMonitorSettingsView: View {
     @EnvironmentObject private var displayGlucosePreference: DisplayGlucosePreference
     @ObservedObject private var store = InsulinEffectMonitorSettingsStore.shared
 
+    /// From it on, a correction that does not bring glucose down counts as not working; in the user's glucose unit
+    private var correctionGlucose: String {
+        displayGlucosePreference.format(InsulinEffectMonitor.correctionGlucose)
+    }
+
+    /// With more active carbs the monitor shows at most "Watch" and estimates no lost insulin
+    private var maximumCarbs: String {
+        QuantityFormatter(for: .gram).string(from: InsulinEffectMonitor.maximumCarbsOnBoard) ?? ""
+    }
+
     var body: some View {
         List {
             Section(footer: Text(NSLocalizedString("Shows on the main screen and on the watch (\"!\") when glucose rises although insulin should lower it, e.g. because of a leaking pod. The monitor itself changes no dosing; only lost insulin that you or the automatic booking book does.", comment: "Footer of the insulin effect monitor switch"))) {
                 Toggle(NSLocalizedString("Insulin Effect Monitor", comment: "Switch that turns the insulin effect monitor on"), isOn: $store.settings.isEnabled)
             }
 
-            Section(footer: Text(NSLocalizedString("Lower values warn earlier but more often. The rise is measured against what the entered carbs explain, as Loop's own absorption calculates it interval by interval. A level is shown once it holds for two loop cycles in a row. \"Watch\" appears when one check is exceeded, \"Attention\" when they confirm each other or glucose above 180 mg/dL fell by at most a third of what the insulin of the last hour should have done. With more than 5 g of active carbs, at most \"Watch\".", comment: "Footer of the insulin effect monitor thresholds"))) {
+            Section(footer: Text(String(
+                format: NSLocalizedString("Lower values warn earlier but more often. The rise is measured against what the entered carbs explain, as Loop's own absorption calculates it interval by interval. A level is shown once it holds for two loop cycles in a row. \"Watch\" appears when one check is exceeded, \"Attention\" when they confirm each other or glucose at or above %1$@ fell by at most a third of what the insulin of the last hour should have done. With more than %2$@ of active carbs, at most \"Watch\".", comment: "Footer of the insulin effect monitor thresholds (1: glucose, 2: amount of carbs)"),
+                correctionGlucose, maximumCarbs
+            ))) {
                 picker(NSLocalizedString("Sensor rise beyond carbs", comment: "Insulin effect threshold label"), \.riseRateThreshold, unit: .milligramsPerDeciliterPerMinute, options: stride(from: 0.5, through: 5, by: 0.25).map { $0 }) {
                     Self.rateLabel(LoopQuantity(unit: .milligramsPerDeciliterPerMinute, doubleValue: $0), unit: displayGlucosePreference.unit)
                 }
@@ -237,7 +250,10 @@ struct InsulinEffectMonitorSettingsView: View {
 
             Section(
                 header: Text(NSLocalizedString("Lost Insulin", comment: "Header of the lost insulin section")),
-                footer: Text(NSLocalizedString("From a warning level on, and with at most 5 g of active carbs, the monitor estimates how much insulin was lost. Once booked, it is taken out of active insulin and Loop doses for it. The notification opens the insulin effect screen, where you can book it. With automatic booking on, it is sent only when a limit kept Loop from booking.", comment: "Footer of the lost insulin notification switch"))
+                footer: Text(String(
+                    format: NSLocalizedString("From a warning level on, and with at most %1$@ of active carbs, the monitor estimates how much insulin was lost. Once booked, it is taken out of active insulin and Loop doses for it. The notification opens the insulin effect screen, where you can book it. With automatic booking on, it is sent only when a limit kept Loop from booking.", comment: "Footer of the lost insulin notification switch (1: amount of carbs)"),
+                    maximumCarbs
+                ))
             ) {
                 Toggle(NSLocalizedString("Notify When Insulin Seems Lost", comment: "Switch for the lost insulin notification"), isOn: $store.settings.lostInsulinNotificationsEnabled)
                 Picker(NSLocalizedString("Notify from", comment: "Label of the level from which lost insulin is notified"), selection: $store.settings.lostInsulinNotificationLevel) {
@@ -249,7 +265,10 @@ struct InsulinEffectMonitorSettingsView: View {
             }
             .disabled(!store.settings.isEnabled)
 
-            Section(footer: Text(NSLocalizedString("Loop books the estimate on its own only while a correction is visibly not working: glucose above 180 mg/dL has fallen by at most a third of what the insulin of the last hour should have done. On top of that, at or above the glucose threshold and within these limits; manual bookings count against them. The higher dose follows at the next pod communication. A false alarm (carbs not entered, stress, illness, sensor error) leads to extra insulin.", comment: "Footer of the automatic lost insulin booking settings"))) {
+            Section(footer: Text(String(
+                format: NSLocalizedString("Loop books the estimate on its own only while a correction is visibly not working: glucose at or above %1$@ has fallen by at most a third of what the insulin of the last hour should have done. On top of that, at or above the glucose threshold and within these limits; manual bookings count against them. The higher dose follows at the next pod communication. A false alarm (carbs not entered, stress, illness, sensor error) leads to extra insulin.", comment: "Footer of the automatic lost insulin booking settings (1: glucose)"),
+                correctionGlucose
+            ))) {
                 Toggle(NSLocalizedString("Book Automatically", comment: "Switch for automatic lost insulin booking"), isOn: $store.settings.automaticBookingEnabled)
                 Group {
                     Toggle(NSLocalizedString("Notify After Booking", comment: "Switch for the notification after an automatic lost insulin booking"), isOn: $store.settings.automaticBookingNotificationsEnabled)
