@@ -72,13 +72,15 @@ final class LostInsulinManager {
         host: LostInsulinManagerHost,
         now: @escaping () -> Date,
         defaults: UserDefaults = .standard,
-        notifier: LostInsulinNotifier = LostInsulinNotifications()
+        // Nil for the real notifications. Created in the body, not as the default value: default values are
+        // evaluated outside the main actor, and the notifier is main actor-isolated.
+        notifier: LostInsulinNotifier? = nil
     ) {
         self.store = store
         self.host = host
         self.now = now
         self.defaults = defaults
-        self.notifier = notifier
+        self.notifier = notifier ?? LostInsulinNotifications()
     }
 
     /// The doses a leak starting at `date` could have swallowed, youngest first: everything delivered from three
