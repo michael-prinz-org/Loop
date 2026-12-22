@@ -161,25 +161,43 @@ extension SimpleInsulinDose {
     var isLostInsulin: Bool { deliveryType == .bolus && volume < 0 }
 }
 
+/// An automatic booking the user deleted. It subtracts nothing any more, but still counts against the automatic
+/// booking's limits: deleting it says it was a false alarm, so Loop must not book the same again at once.
+struct DeletedLostInsulinBooking: Codable, Equatable {
+    /// In U, positive
+    var units: Double
+    var bookedDate: Date
+    var deletedDate: Date
+}
+
 /// The booked entries, in UserDefaults. Safe to read from any thread.
 final class LostInsulinStore: @unchecked Sendable {
     static let shared = LostInsulinStore()
 
     /// Kept for the insulin statistics; older entries are dropped when one is added.
     static let retention: TimeInterval = .days(100)
+    /// Longer than any period the automatic booking's limits can cover
+    static let deletedBookingRetention: TimeInterval = .days(1)
 
     private let defaults: UserDefaults
     private let lock = UnfairLock()
     /// Sorted by `date`
     private var cached: [LostInsulinEntry]
+    private var cachedDeletedBookings: [DeletedLostInsulinBooking]
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
+        self.cachedDeletedBookings = defaults.deletedLostInsulinBookings
         self.cached = defaults.lostInsulinEntries.sorted { $0.date < $1.date }
     }
 
     var entries: [LostInsulinEntry] {
         lock.withLock { cached }
+    }
+
+    /// Automatic bookings deleted within `deletedBookingRetention` of the latest deletion
+    var deletedBookings: [DeletedLostInsulinBooking] {
+        lock.withLock { cachedDeletedBookings }
     }
 
     /// Entries whose leak falls from `start` to `end` (to the latest when nil), sorted by date.
@@ -205,10 +223,20 @@ final class LostInsulinStore: @unchecked Sendable {
         }
     }
 
-    func delete(id: UUID) {
+    /// An automatic booking stays on record in `deletedBookings`. A manual one does not: deleting it corrects an
+    /// entry of the user's own.
+    func delete(id: UUID, now: Date) {
         lock.withLock {
+            let deleted = cached.filter { $0.id == id && $0.isAutomatic }.map {
+                DeletedLostInsulinBooking(units: $0.portions.totalUnits, bookedDate: $0.bookedDate, deletedDate: now)
+            }
             cached.removeAll { $0.id == id }
             defaults.lostInsulinEntries = cached
+            if !deleted.isEmpty {
+                let oldest = now.addingTimeInterval(-Self.deletedBookingRetention)
+                cachedDeletedBookings = cachedDeletedBookings.filter { $0.deletedDate >= oldest } + deleted
+                defaults.deletedLostInsulinBookings = cachedDeletedBookings
+            }
         }
     }
 }
@@ -255,6 +283,37 @@ final class LostInsulinAdjustedDoseStore: DoseStoreProtocol {
     var lastReservoirValue: ReservoirValue? { base.lastReservoirValue }
 
     var lastAddedPumpData: Date { base.lastAddedPumpData }
+}
+
+/// The insulin effect monitor's two readings of a loop cycle. They differ only while lost insulin is booked.
+///
+/// Booked lost insulin leaves insulin on board and insulin effects, so a monitor that read the corrected doses would
+/// calm down with every booking, although the pod may still be leaking. What is shown therefore comes from the pump's
+/// records alone. The estimate and the automatic booking need the corrected doses instead, or they would find the
+/// loss that is already booked all over again.
+struct InsulinEffectAssessments: Equatable {
+    /// From the pump's records, as if nothing had been booked: the level on the screens and the watch. Its lost
+    /// insulin estimate is the one of `corrected`.
+    private(set) var shown = InsulinEffectAssessment.unknown(at: .distantPast)
+    /// With booked lost insulin deducted: what the estimate, its notification and the automatic booking go by
+    private(set) var corrected = InsulinEffectAssessment.unknown(at: .distantPast)
+
+    /// Takes over the evaluations of a loop cycle, each held back by its own previous one.
+    mutating func update(asDelivered: InsulinEffectAssessment, corrected newCorrected: InsulinEffectAssessment) {
+        shown = InsulinEffectMonitor.persisting(asDelivered, after: shown)
+        corrected = InsulinEffectMonitor.persisting(newCorrected, after: corrected)
+        if !shown.level.isWarning {
+            // Never an estimate under a level that does not warn
+            corrected.lostInsulin = nil
+        }
+        shown.lostInsulin = corrected.lostInsulin
+    }
+
+    /// After lost insulin was booked or deleted: the estimate no longer fits the doses. The levels stay.
+    mutating func dropEstimate() {
+        shown.lostInsulin = nil
+        corrected.lostInsulin = nil
+    }
 }
 
 /// How much insulin was probably lost, when the leak began, and which doses it is taken from.
@@ -577,12 +636,22 @@ extension InsulinEffectMonitorInput.Delivery {
 
 /// When Loop books lost insulin on its own, and how much.
 enum LostInsulinAutoBooking {
-    /// The units to book now, or nil. Books only while a correction is visibly not working, at or above the glucose
-    /// threshold, within the per-booking and per-period limits, and not sooner than the minimum interval after the
-    /// last booking. Manual bookings count against the limits.
-    static func units(for assessment: InsulinEffectAssessment, settings: InsulinEffectMonitorSettings, booked: [LostInsulinEntry], now: Date) -> LoopQuantity? {
+    /// The units to book now, or nil. Books only at "Attention", which has held for two evaluations, while a
+    /// correction is visibly not working, at or above the glucose threshold, within the per-booking and per-period
+    /// limits, and not sooner than the minimum interval after the last booking. Manual bookings count against the
+    /// limits, and so do automatic ones the user `deleted`; for those the minimum interval starts at the deletion.
+    ///
+    /// - Parameter assessment: With booked lost insulin deducted (`InsulinEffectAssessments.corrected`)
+    static func units(
+        for assessment: InsulinEffectAssessment,
+        settings: InsulinEffectMonitorSettings,
+        booked: [LostInsulinEntry],
+        deleted: [DeletedLostInsulinBooking],
+        now: Date
+    ) -> LoopQuantity? {
         guard settings.isEnabled,
               settings.automaticBookingEnabled,
+              assessment.level >= .attention,
               // The most leak-specific signal there is: insulin is being given and glucose does not come down.
               // The other combinations also fit an under-bolused meal, where the insulin on board is real.
               assessment.signals.contains(.correctionNotWorking),
@@ -591,15 +660,18 @@ enum LostInsulinAutoBooking {
               glucose >= settings.automaticBookingMinimumGlucose else {
             return nil
         }
-        if let lastBooked = booked.map(\.bookedDate).max(),
-           now.timeIntervalSince(lastBooked) < settings.automaticBookingMinimumInterval.doubleValue(for: .minute) * 60 {
+        if let lastChange = (booked.map(\.bookedDate) + deleted.map(\.deletedDate)).max(),
+           now.timeIntervalSince(lastChange) < settings.automaticBookingMinimumInterval.doubleValue(for: .minute) * 60 {
             return nil
         }
         let periodStart = now.addingTimeInterval(-settings.automaticBookingPeriod.doubleValue(for: .minute) * 60)
         let bookedInPeriod = booked
             .filter { $0.bookedDate > periodStart }
             .reduce(0) { $0 + $1.units.doubleValue(for: .internationalUnit) }
-        let remaining = settings.automaticBookingMaximumPerPeriod.doubleValue(for: .internationalUnit) - bookedInPeriod
+        let deletedInPeriod = deleted
+            .filter { $0.bookedDate > periodStart }
+            .reduce(0) { $0 + $1.units }
+        let remaining = settings.automaticBookingMaximumPerPeriod.doubleValue(for: .internationalUnit) - bookedInPeriod - deletedInPeriod
         return LostInsulinEstimator.offered(
             estimate.units.doubleValue(for: .internationalUnit),
             atMost: settings.automaticBookingMaximumPerBooking.doubleValue(for: .internationalUnit), remaining

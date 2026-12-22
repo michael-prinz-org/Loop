@@ -53,6 +53,18 @@
         }
       }
     },
+    "Already booked (6 h)" : {
+      "comment" : "Label of the lost insulin booked within the last six hours",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bereits gebucht (6 h)"
+          }
+        }
+      }
+    },
     "Apply" : {
       "localizations" : {
         "de" : {
@@ -233,6 +245,18 @@
         }
       }
     },
+    "Loop books the estimate on its own only at \"Attention\" and while a correction is visibly not working: glucose at or above %1$@ has fallen by at most a third of what the insulin of the last hour should have done. On top of that, at or above the glucose threshold and within these limits; manual bookings count against them, and so do automatic bookings you deleted. The higher dose follows at the next pod communication. A false alarm (carbs not entered, stress, illness, sensor error) leads to extra insulin." : {
+      "comment" : "Footer of the automatic lost insulin booking settings (1: glucose)",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Loop bucht die Schätzung nur bei „Achtung“ selbst und nur, wenn eine Korrektur sichtbar nicht wirkt: Ein Blutzucker ab %1$@ ist um höchstens ein Drittel dessen gefallen, was das Insulin der letzten Stunde hätte bewirken sollen. Zusätzlich ab der Glukoseschwelle und innerhalb dieser Grenzen; manuelle Buchungen zählen mit, ebenso automatische, die du gelöscht hast. Die höhere Dosis folgt bei der nächsten Pod-Kommunikation. Ein Fehlalarm (nicht eingegebene KH, Stress, Krankheit, Sensorfehler) führt zu zusätzlichem Insulin."
+          }
+        }
+      }
+    },
     "Processed until" : {
       "localizations" : {
         "de" : {
@@ -269,6 +293,18 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Der berechnete Wert konnte nicht übernommen werden."
+          }
+        }
+      }
+    },
+    "The level above leaves booked insulin out of account: it keeps warning as long as glucose does not respond, because the pod may still be leaking. Only the estimate takes it into account." : {
+      "comment" : "Added to the footer of the lost insulin section while lost insulin is booked",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die Stufe oben berücksichtigt gebuchtes Insulin nicht: Sie warnt weiter, solange der Blutzucker nicht reagiert, denn der Pod kann noch undicht sein. Nur die Schätzung berücksichtigt es."
           }
         }
       }
@@ -26716,18 +26752,6 @@
         }
       }
     },
-    "Lower values warn earlier but more often. A level is shown once it holds for two loop cycles in a row. \"Watch\" appears when one check is exceeded, \"Attention\" when they confirm each other or glucose above 180 mg/dL fell by at most a third of what the insulin of the last hour should have done. With more than 5 g of active carbs, at most \"Watch\"." : {
-      "comment" : "Footer of the insulin effect monitor thresholds",
-      "extractionState" : "manual",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Niedrigere Werte warnen früher, aber öfter. Eine Stufe wird angezeigt, sobald sie zwei Loop-Zyklen hintereinander besteht. „Beobachten“ erscheint, wenn eine Prüfung überschritten ist, „Achtung“, wenn sich die Prüfungen gegenseitig bestätigen oder ein Blutzucker über 180 mg/dL um höchstens ein Drittel dessen gefallen ist, was das Insulin der letzten Stunde hätte bewirken sollen. Bei mehr als 5 g aktiven Kohlenhydraten höchstens „Beobachten“."
-          }
-        }
-      }
-    },
     "Make sure to keep Notifications and Time Sensitive Notifications turned ON in iOS Settings to receive essential safety and maintenance notifications." : {
       "comment" : "Time sensitive notifications callout message when Critical Alerts are unavailable"
     },
@@ -35157,18 +35181,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "显示Loop上一次的错误"
-          }
-        }
-      }
-    },
-    "Shows on the main screen and on the watch (\"!\") when glucose rises although insulin should lower it, e.g. because of a leaking pod. Display only; dosing is not changed." : {
-      "comment" : "Footer of the insulin effect monitor switch",
-      "extractionState" : "manual",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Zeigt auf dem Hauptbildschirm und auf der Watch („!“) an, wenn der Blutzucker steigt, obwohl das Insulin ihn senken sollte, z. B. wegen eines undichten Pods. Nur Anzeige; die Dosierung wird nicht geändert."
           }
         }
       }
@@ -43918,18 +43930,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Mitteilung ab"
-          }
-        }
-      }
-    },
-    "Loop books the estimate on its own only while a correction is visibly not working: glucose at or above %1$@ has fallen by at most a third of what the insulin of the last hour should have done. On top of that, at or above the glucose threshold and within these limits; manual bookings count against them. The higher dose follows at the next pod communication. A false alarm (carbs not entered, stress, illness, sensor error) leads to extra insulin." : {
-      "comment" : "Footer of the automatic lost insulin booking settings (1: glucose)",
-      "extractionState" : "manual",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Loop bucht die Schätzung nur dann selbst, wenn eine Korrektur sichtbar nicht wirkt: Ein Blutzucker ab %1$@ ist um höchstens ein Drittel dessen gefallen, was das Insulin der letzten Stunde hätte bewirken sollen. Zusätzlich ab der Glukoseschwelle und innerhalb dieser Grenzen; manuelle Buchungen zählen mit. Die höhere Dosis folgt bei der nächsten Pod-Kommunikation. Ein Fehlalarm (nicht eingegebene KH, Stress, Krankheit, Sensorfehler) führt zu zusätzlichem Insulin."
           }
         }
       }

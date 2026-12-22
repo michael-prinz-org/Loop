@@ -544,6 +544,23 @@ final class LostInsulinTests: XCTestCase {
         XCTAssertEqual(doses.insulinOnBoard(at: now), 1.5 * oneUnit.insulinOnBoard(at: now), accuracy: 1e-9)
     }
 
+    /// Booking raises the headroom under the maximum active insulin by what the lost insulin was holding of it, and
+    /// never beyond the maximum (issue #3).
+    func testBookingGivesBackOnlyTheHeadroomTheLostInsulinHeld() {
+        let maxActiveInsulin = 6.0
+        let deliveredAt = minutesAgo(90)
+        func bolus(_ volume: Double) -> LoopAlgorithm.BasalRelativeDose {
+            LoopAlgorithm.BasalRelativeDose(type: .bolus, startDate: deliveredAt, endDate: deliveredAt, volume: volume)
+        }
+        func headroom(_ doses: [LoopAlgorithm.BasalRelativeDose]) -> Double {
+            max(0, maxActiveInsulin - doses.insulinOnBoard(at: now))
+        }
+        let before = headroom([bolus(5)])
+        XCTAssertEqual(headroom([bolus(5), bolus(-2)]) - before, [bolus(2)].insulinOnBoard(at: now), accuracy: 1e-9)
+        // Even with the whole dose booked as lost
+        XCTAssertEqual(headroom([bolus(5), bolus(-5)]), maxActiveInsulin, accuracy: 1e-9)
+    }
+
     // MARK: - Monitor
 
     private func monitorInput(counteraction rate: Double, discrepancy: Double, carbsOnBoard: Double = 0) -> InsulinEffectMonitorInput {
@@ -612,6 +629,59 @@ final class LostInsulinTests: XCTestCase {
         XCTAssertNotNil(shown.lostInsulin)
     }
 
+    // MARK: - What is shown while lost insulin is booked
+
+    /// A pod that keeps leaking must keep warning after a booking, although the corrected doses explain the rise.
+    func testBookingDoesNotQuietenTheMonitor() {
+        let settings = InsulinEffectMonitorSettings()
+        let asDelivered = InsulinEffectMonitor.assess(monitorInput(counteraction: 3, discrepancy: 40), settings: settings)
+        let corrected = InsulinEffectMonitor.assess(monitorInput(counteraction: 0, discrepancy: 0), settings: settings)
+        var assessments = InsulinEffectAssessments()
+        // Before the booking both are the same
+        assessments.update(asDelivered: asDelivered, corrected: asDelivered)
+        assessments.update(asDelivered: asDelivered, corrected: asDelivered)
+        XCTAssertEqual(assessments.shown.level, .attention)
+        XCTAssertNotNil(assessments.shown.lostInsulin)
+        XCTAssertEqual(assessments.shown, assessments.corrected)
+
+        assessments.update(asDelivered: asDelivered, corrected: corrected)
+        XCTAssertEqual(assessments.shown.level, .attention)
+        XCTAssertEqual(assessments.shown.signals, asDelivered.signals)
+        // The loss is booked already, so it is not offered, notified about or booked again
+        XCTAssertNil(assessments.shown.lostInsulin)
+        XCTAssertEqual(assessments.corrected.level, .normal)
+        XCTAssertNil(assessments.corrected.lostInsulin)
+    }
+
+    /// The estimate shown is always the one that has booked lost insulin deducted.
+    func testTheEstimateShownIsTheCorrectedOne() throws {
+        let settings = InsulinEffectMonitorSettings()
+        let asDelivered = InsulinEffectMonitor.assess(monitorInput(counteraction: 3, discrepancy: 40), settings: settings)
+        var correctedInput = monitorInput(counteraction: 3, discrepancy: 40)
+        correctedInput.insulinOnBoard = units(1.2)
+        let corrected = InsulinEffectMonitor.assess(correctedInput, settings: settings)
+        var assessments = InsulinEffectAssessments()
+        assessments.update(asDelivered: asDelivered, corrected: corrected)
+        assessments.update(asDelivered: asDelivered, corrected: corrected)
+        let shown = try XCTUnwrap(assessments.shown.lostInsulin)
+        // Held to the 1.2 U still active after the booking, not to the 2 U on the pump's records
+        XCTAssertEqual(try XCTUnwrap(unitsValue(shown.units)), 1.2, accuracy: 1e-9)
+    }
+
+    /// Right after a booking the old estimate must be gone, or the same loss could be booked twice before the next
+    /// loop cycle.
+    func testTheEstimateIsDroppedAfterABookingButTheLevelStays() {
+        let assessment = InsulinEffectMonitor.assess(monitorInput(counteraction: 3, discrepancy: 40), settings: InsulinEffectMonitorSettings())
+        var assessments = InsulinEffectAssessments()
+        assessments.update(asDelivered: assessment, corrected: assessment)
+        assessments.update(asDelivered: assessment, corrected: assessment)
+        XCTAssertNotNil(assessments.shown.lostInsulin)
+        assessments.dropEstimate()
+        XCTAssertNil(assessments.shown.lostInsulin)
+        XCTAssertNil(assessments.corrected.lostInsulin)
+        XCTAssertEqual(assessments.shown.level, .attention)
+    }
+
     // MARK: - Automatic booking
 
     private var automaticSettings: InsulinEffectMonitorSettings {
@@ -645,8 +715,13 @@ final class LostInsulinTests: XCTestCase {
         )
     }
 
-    private func autoUnits(_ assessment: InsulinEffectAssessment, settings: InsulinEffectMonitorSettings? = nil, booked: [LostInsulinEntry] = []) -> Double? {
-        unitsValue(LostInsulinAutoBooking.units(for: assessment, settings: settings ?? automaticSettings, booked: booked, now: now))
+    private func autoUnits(
+        _ assessment: InsulinEffectAssessment,
+        settings: InsulinEffectMonitorSettings? = nil,
+        booked: [LostInsulinEntry] = [],
+        deleted: [DeletedLostInsulinBooking] = []
+    ) -> Double? {
+        unitsValue(LostInsulinAutoBooking.units(for: assessment, settings: settings ?? automaticSettings, booked: booked, deleted: deleted, now: now))
     }
 
     func testAutomaticBookingIsOffByDefault() {
@@ -660,6 +735,12 @@ final class LostInsulinTests: XCTestCase {
         XCTAssertEqual(autoUnits(assessment()), 1.5)
         XCTAssertNil(autoUnits(assessment(signals: [.fastRise, .aboveForecast])))
         XCTAssertNil(autoUnits(assessment(signals: [.unexplainedRise, .aboveForecast])))
+    }
+
+    /// The signal alone is not enough: the level shows only once it has held for two evaluations.
+    func testAutomaticBookingNeedsTheAttentionLevel() {
+        XCTAssertNil(autoUnits(assessment(level: .watch)))
+        XCTAssertEqual(autoUnits(assessment(level: .attention)), 1.5)
     }
 
     func testAutomaticBookingNeedsAnEstimate() {
@@ -686,6 +767,21 @@ final class LostInsulinTests: XCTestCase {
         XCTAssertEqual(autoUnits(assessment(), booked: booked) ?? .nan, 0.6, accuracy: 1e-9)
         let exhausted = booked + [entry(0.6, bookedMinutesAgo: 120)]
         XCTAssertNil(autoUnits(assessment(), booked: exhausted))
+    }
+
+    /// Deleting an automatic booking says it was a false alarm, so it must not free the limits for the next one.
+    func testDeletedAutomaticBookingsCountAgainstTheLimits() {
+        func deleted(_ units: Double, bookedMinutesAgo booked: Double, deletedMinutesAgo deleted: Double) -> DeletedLostInsulinBooking {
+            DeletedLostInsulinBooking(units: units, bookedDate: minutesAgo(booked), deletedDate: minutesAgo(deleted))
+        }
+        // The minimum interval starts at the deletion
+        XCTAssertNil(autoUnits(assessment(), deleted: [deleted(0.5, bookedMinutesAgo: 60, deletedMinutesAgo: 29)]))
+        XCTAssertEqual(autoUnits(assessment(), deleted: [deleted(0.5, bookedMinutesAgo: 60, deletedMinutesAgo: 31)]), 1.5)
+        // The amount counts within the period, together with what is still booked
+        XCTAssertNil(autoUnits(assessment(), booked: [entry(1.5, bookedMinutesAgo: 60)],
+                               deleted: [deleted(1.5, bookedMinutesAgo: 100, deletedMinutesAgo: 40)]))
+        // Booked before the period
+        XCTAssertEqual(autoUnits(assessment(), deleted: [deleted(3, bookedMinutesAgo: 181, deletedMinutesAgo: 40)]), 1.5)
     }
 
     func testAutomaticBookingNeedsTheMonitorOn() {
@@ -1006,8 +1102,33 @@ final class LostInsulinTests: XCTestCase {
         // Read back from UserDefaults
         XCTAssertEqual(LostInsulinStore(defaults: defaults).entries, [recent])
 
-        store.delete(id: recent.id)
+        store.delete(id: recent.id, now: now)
         XCTAssertEqual(LostInsulinStore(defaults: defaults).entries, [])
+    }
+
+    func testStoreRemembersDeletedAutomaticBookings() throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: #function))
+        defaults.removePersistentDomain(forName: #function)
+        let store = LostInsulinStore(defaults: defaults)
+        let automatic = entry(0.5, bookedMinutesAgo: 20)
+        let manual = entry(0.7, bookedMinutesAgo: 10, isAutomatic: false)
+        store.add(automatic, now: now)
+        store.add(manual, now: now)
+        store.delete(id: automatic.id, now: now)
+        store.delete(id: manual.id, now: now)
+        XCTAssertEqual(store.entries, [])
+
+        // Only the automatic one, also after a restart
+        let expected = [DeletedLostInsulinBooking(units: 0.5, bookedDate: minutesAgo(20), deletedDate: now)]
+        XCTAssertEqual(store.deletedBookings, expected)
+        XCTAssertEqual(LostInsulinStore(defaults: defaults).deletedBookings, expected)
+
+        // Dropped once it is too old to matter
+        let later = now.addingTimeInterval(LostInsulinStore.deletedBookingRetention + 60)
+        let next = entry(0.3, bookedMinutesAgo: 0)
+        store.add(next, now: later)
+        store.delete(id: next.id, now: later)
+        XCTAssertEqual(store.deletedBookings.map(\.units), [0.3])
     }
 
     func testSettingsWithoutLostInsulinKeysDecodeToDefaults() throws {

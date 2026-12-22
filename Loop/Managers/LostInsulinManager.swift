@@ -58,6 +58,8 @@ struct LostInsulinNotifications: LostInsulinNotifier {
 final class LostInsulinManager {
     /// A lost insulin notification is repeated at most this often. Persisted, so a restart does not repeat it at once.
     static let notificationInterval: TimeInterval = .minutes(30)
+    /// How far back the insulin effect screen counts what is already booked: about as long as insulin acts
+    static let recentBookingWindow: TimeInterval = .hours(6)
 
     private let store: LostInsulinStore
     private weak var host: LostInsulinManagerHost?
@@ -106,6 +108,13 @@ final class LostInsulinManager {
         return LoopQuantity(unit: .internationalUnit, doubleValue: units)
     }
 
+    /// Booked as lost within `recentBookingWindow`, or nil when nothing was.
+    var recentlyBooked: LoopQuantity? {
+        let start = now().addingTimeInterval(-Self.recentBookingWindow)
+        let units = store.entries.filter { $0.bookedDate >= start }.flatMap(\.portions).totalUnits
+        return units > 0 ? LoopQuantity(unit: .internationalUnit, doubleValue: units) : nil
+    }
+
     /// Books lost insulin, capped by `maximum(at:)` and spread over the doses that delivered it in proportion to what
     /// each delivered — a leak loses the same share of everything that runs through it — and updates forecast and
     /// recommendation. Contacts no pod. Returns the entry, or nil when nothing could be booked.
@@ -130,7 +139,7 @@ final class LostInsulinManager {
     }
 
     func delete(_ entry: LostInsulinEntry) async {
-        store.delete(id: entry.id)
+        store.delete(id: entry.id, now: now())
         log.default("Deleted lost insulin: %{public}@ U at %{public}@", String(describing: entry.units.doubleValue(for: .internationalUnit)), String(describing: entry.date))
         await host?.lostInsulinDidChange()
     }
@@ -140,6 +149,7 @@ final class LostInsulinManager {
     /// booking itself found nothing left to book, because that is when you have to step in. Neither contacts the
     /// pod; an automatic booking's dose follows at the next pod communication (ADR 0001).
     ///
+    /// - Parameter assessment: With booked lost insulin deducted (`InsulinEffectAssessments.corrected`)
     /// - Returns: The automatic booking under way, if one was started, so a caller can wait for it.
     @discardableResult
     func handle(_ assessment: InsulinEffectAssessment, settings: InsulinEffectMonitorSettings) -> Task<Void, Never>? {
@@ -148,7 +158,7 @@ final class LostInsulinManager {
         }
         let date = now()
         if settings.automaticBookingEnabled,
-           let units = LostInsulinAutoBooking.units(for: assessment, settings: settings, booked: store.entries, now: date) {
+           let units = LostInsulinAutoBooking.units(for: assessment, settings: settings, booked: store.entries, deleted: store.deletedBookings, now: date) {
             return Task {
                 guard let booked = await book(units: units, at: estimate.date, isAutomatic: true) else {
                     suggestBookingIfDue(estimate, level: assessment.level, settings: settings, at: date)

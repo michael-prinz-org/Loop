@@ -1774,16 +1774,20 @@ final class StatusTableViewController: LoopChartsTableViewController {
         let lostInsulin = loopManager.lostInsulin
         let detailView = InsulinEffectDetailView(
             assessment: loopManager.insulinEffectAssessment,
-            maximumLostInsulin: { lostInsulin.maximum(at: $0) },
-            lostInsulinCandidates: { lostInsulin.candidates(lostFrom: $0) },
-            onBookLostInsulin: { [weak self] units, date in
-                self?.dismiss(animated: true) {
-                    Task { @MainActor in
-                        guard await lostInsulin.book(units: units, at: date, isAutomatic: false) != nil else { return }
-                        self?.presentBolusScreen()
+            lostInsulinBooking: LostInsulinBooking(
+                estimate: { [weak self] in self?.loopManager.insulinEffectAssessment.lostInsulin },
+                alreadyBooked: { lostInsulin.recentlyBooked },
+                maximumUnits: { lostInsulin.maximum(at: $0) },
+                candidates: { lostInsulin.candidates(lostFrom: $0) },
+                book: { [weak self] units, date in
+                    self?.dismiss(animated: true) {
+                        Task { @MainActor in
+                            guard await lostInsulin.book(units: units, at: date, isAutomatic: false) != nil else { return }
+                            self?.presentBolusScreen()
+                        }
                     }
                 }
-            }
+            )
         )
             .environmentObject(deviceManager.displayGlucosePreference)
         let hostingController = DismissibleHostingController(content: detailView, isModalInPresentation: false, onDisappear: { [weak self] in

@@ -286,7 +286,7 @@ extension GlucoseTrend {
 }
 
 /// Whether delivered insulin is lowering glucose as Loop expects; computed on the phone, shown in the app and on the watch.
-public enum InsulinEffectLevel: Int, Comparable, Codable, CaseIterable {
+public enum InsulinEffectLevel: Int, Comparable, Codable {
     case unknown
     case normal
     case watch

@@ -9,6 +9,21 @@ import SwiftUI
 import LoopKit
 import LoopKitUI
 
+/// What the insulin effect screen shows about lost insulin and needs to book it. Read when it is shown, not when the
+/// screen opened: a booking made meanwhile changes all of it.
+struct LostInsulinBooking {
+    /// The monitor's current estimate; nil once lost insulin was booked or deleted, until the next loop cycle
+    let estimate: () -> LostInsulinEstimate?
+    /// What was booked as lost lately, or nil when nothing was
+    let alreadyBooked: () -> LoopQuantity?
+    /// The most insulin that can be booked as lost from a date on; nil while no loop cycle has run yet
+    let maximumUnits: (Date) -> LoopQuantity?
+    /// The doses a leak from that date on could have swallowed, youngest first
+    let candidates: (Date) -> [LostInsulinEntry.Portion]
+    /// Books lost insulin (units, leaking since)
+    let book: (LoopQuantity, Date) -> Void
+}
+
 /// Amount and time of lost insulin, prefilled with the monitor's estimate when there is one.
 struct LostInsulinBookingView: View {
     @Environment(\.dismiss) private var dismiss
@@ -16,12 +31,8 @@ struct LostInsulinBookingView: View {
     /// How far back the loss can be dated
     static let maximumAge: TimeInterval = .hours(6)
 
+    let booking: LostInsulinBooking
     let now: Date
-    /// The most insulin that can be booked as lost from a date on; nil while no loop cycle has run yet
-    let maximumUnits: (Date) -> LoopQuantity?
-    /// The doses a leak from that date on could have swallowed, youngest first
-    let candidates: (Date) -> [LostInsulinEntry.Portion]
-    let onBook: (LoopQuantity, Date) -> Void
 
     /// Typed in, like the bolus amount
     @State private var enteredString: String
@@ -35,17 +46,10 @@ struct LostInsulinBookingView: View {
         return formatter.numberFormatter
     }()
 
-    init(
-        estimate: LostInsulinEstimate?,
-        now: Date,
-        maximumUnits: @escaping (Date) -> LoopQuantity?,
-        candidates: @escaping (Date) -> [LostInsulinEntry.Portion],
-        onBook: @escaping (LoopQuantity, Date) -> Void
-    ) {
+    init(booking: LostInsulinBooking, now: Date) {
+        self.booking = booking
         self.now = now
-        self.maximumUnits = maximumUnits
-        self.candidates = candidates
-        self.onBook = onBook
+        let estimate = booking.estimate()
         let estimated = estimate?.units.doubleValue(for: .internationalUnit)
         _enteredString = State(initialValue: estimated.flatMap { Self.amountFormatter.string(from: $0) } ?? "")
         _date = State(initialValue: estimate?.date ?? now)
@@ -57,7 +61,7 @@ struct LostInsulinBookingView: View {
 
     /// Nil while no loop cycle has run yet, so nothing can be booked.
     private var maximumAmount: Double? {
-        maximumUnits(date)?.doubleValue(for: .internationalUnit)
+        booking.maximumUnits(date)?.doubleValue(for: .internationalUnit)
     }
 
     private var isMoreThanPossible: Bool {
@@ -71,7 +75,7 @@ struct LostInsulinBookingView: View {
     /// Where the entered amount would be taken from, per half hour, youngest first. Empty while nothing valid is entered.
     private var takenOff: [LostInsulinEntry.HalfHour] {
         guard enteredAmount > 0, !isMoreThanPossible else { return [] }
-        return LostInsulinEntry.halfHours(of: LostInsulinEstimator.spread(enteredAmount, over: candidates(date)))
+        return LostInsulinEntry.halfHours(of: LostInsulinEstimator.spread(enteredAmount, over: booking.candidates(date)))
     }
 
     private var footer: String {
@@ -113,7 +117,7 @@ struct LostInsulinBookingView: View {
                 Section {
                     Button(NSLocalizedString("Book and Open Bolus", comment: "Button that books lost insulin and opens the bolus screen")) {
                         amountFocused = false
-                        onBook(units(enteredAmount), date)
+                        booking.book(units(enteredAmount), date)
                     }
                     .disabled(enteredAmount <= 0 || isMoreThanPossible)
                 }

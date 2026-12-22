@@ -59,9 +59,11 @@ final class LoopDataManager: ObservableObject {
         guard (lastLoopCompleted ?? .distantPast) < date else { return }
         lastLoopCompleted = date
     }
-    /// Whether delivered insulin is lowering glucose as expected. Dosing reads it only through lost insulin
-    /// that the user or the automatic booking books from its estimate.
-    private(set) var insulinEffectAssessment = InsulinEffectAssessment.unknown(at: .distantPast)
+    /// Whether delivered insulin is lowering glucose as expected, judged from the pump's records alone: booking
+    /// lost insulin does not quieten it. Dosing reads it only through lost insulin that the user or the automatic
+    /// booking books from its estimate.
+    var insulinEffectAssessment: InsulinEffectAssessment { insulinEffectAssessments.shown }
+    private var insulinEffectAssessments = InsulinEffectAssessments()
 
     @Published private(set) var publishedMostRecentGlucoseDataDate: Date?
     @Published private(set) var publishedMostRecentPumpDataDate: Date?
@@ -518,7 +520,7 @@ final class LoopDataManager: ObservableObject {
         // "loop" decision by NightscoutService). Runs for both success and error paths.
         await updateDisplayState(forceStoreRemoteRecommendation: true)
 
-        updateInsulinEffectAssessment()
+        await updateInsulinEffectAssessment()
         ResourceUsage.logCurrent()
 
         logger.default("Loop ended")
@@ -560,17 +562,37 @@ final class LoopDataManager: ObservableObject {
         WidgetCenter.shared.reloadAllTimelines()
     }
 
-    private func updateInsulinEffectAssessment() {
+    private func updateInsulinEffectAssessment() async {
         let date = now
+        let settings = UserDefaults.standard.insulinEffectMonitorSettings
+
+        // The monitor judges the pump's records as if nothing had ever been booked, so a pod that keeps leaking
+        // keeps warning. That takes a run of the algorithm without the booked entries, and only when there are any.
+        var assessmentAsDelivered: InsulinEffectAssessment?
+        if settings.isEnabled, var input = displayState.input, input.doses.contains(where: { $0.isLostInsulin }) {
+            input.doses.removeAll { $0.isLostInsulin }
+            let output = await LoopCycle.runAlgorithm(input: input)
+            assessmentAsDelivered = assessInsulinEffect(at: date, input: input, output: output, settings: settings)
+        }
+
+        // Read after the run above, so that a booking made meanwhile is in it
         guard let input = displayState.input, let output = displayState.output else {
             return
         }
+        let corrected = assessInsulinEffect(at: date, input: input, output: output, settings: settings)
+        insulinEffectAssessments.update(asDelivered: assessmentAsDelivered ?? corrected, corrected: corrected)
+        lostInsulin.handle(insulinEffectAssessments.corrected, settings: settings)
+    }
+
+    private func assessInsulinEffect(
+        at date: Date,
+        input: StoredDataAlgorithmInput,
+        output: AlgorithmOutput<StoredCarbEntry>,
+        settings: InsulinEffectMonitorSettings
+    ) -> InsulinEffectAssessment {
         var monitorInput = InsulinEffectMonitorInput(now: date, input: input, output: output)
         monitorInput.readings = InsulinEffectMonitorInput.readings(from: input.glucoseHistory, now: date)
-        let settings = UserDefaults.standard.insulinEffectMonitorSettings
-        let assessment = InsulinEffectMonitor.assess(monitorInput, settings: settings)
-        insulinEffectAssessment = InsulinEffectMonitor.persisting(assessment, after: insulinEffectAssessment)
-        lostInsulin.handle(insulinEffectAssessment, settings: settings)
+        return InsulinEffectMonitor.assess(monitorInput, settings: settings)
     }
 
     func recommendManualBolus(
@@ -682,7 +704,12 @@ extension LoopDataManager: LostInsulinManagerHost {
     }
 
     func lostInsulinDidChange() async {
+        // The estimate was made before this change; offering it again could book the same loss twice. The next loop
+        // cycle makes a new one. Dropped again after the update, in case a cycle under way has just made one from
+        // the doses before the change.
+        insulinEffectAssessments.dropEstimate()
         await updateDisplayState()
+        insulinEffectAssessments.dropEstimate()
         notify(forChange: .insulin)
     }
 }

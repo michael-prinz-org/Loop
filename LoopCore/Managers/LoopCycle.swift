@@ -607,7 +607,7 @@ public final class LoopCycle {
     }
 
     /// Off the caller's actor.
-    private static func runAlgorithm(input: StoredDataAlgorithmInput) async -> AlgorithmOutput<StoredCarbEntry> {
+    public static func runAlgorithm(input: StoredDataAlgorithmInput) async -> AlgorithmOutput<StoredCarbEntry> {
         Algorithm.run(input: input)
     }
 }

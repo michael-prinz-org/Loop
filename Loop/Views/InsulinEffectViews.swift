@@ -65,12 +65,7 @@ struct InsulinEffectDetailView: View {
     @Environment(\.dismissAction) private var dismiss
 
     let assessment: InsulinEffectAssessment
-    /// The most insulin that can be booked as lost from a date on; the result is nil before the first loop cycle
-    var maximumLostInsulin: ((Date) -> LoopQuantity?)? = nil
-    /// The doses a leak from that date on could have swallowed
-    var lostInsulinCandidates: ((Date) -> [LostInsulinEntry.Portion])? = nil
-    /// Books lost insulin (units, leaking since); nil hides booking
-    var onBookLostInsulin: ((LoopQuantity, Date) -> Void)? = nil
+    let lostInsulinBooking: LostInsulinBooking
 
     @State private var isBookingLostInsulin = false
 
@@ -88,8 +83,7 @@ struct InsulinEffectDetailView: View {
                     .padding(.vertical, 4)
                 }
 
-                if onBookLostInsulin != nil, maximumLostInsulin != nil, lostInsulinCandidates != nil,
-                   UserDefaults.standard.insulinEffectMonitorSettings.isEnabled {
+                if UserDefaults.standard.insulinEffectMonitorSettings.isEnabled {
                     lostInsulinSection
                 }
 
@@ -129,27 +123,31 @@ struct InsulinEffectDetailView: View {
                 }
             }
             .sheet(isPresented: $isBookingLostInsulin) {
-                if let maximumLostInsulin, let lostInsulinCandidates, let onBookLostInsulin {
-                    // The presenting screen closes this sheet with the whole insulin effect screen
-                    LostInsulinBookingView(
-                        estimate: assessment.lostInsulin,
-                        now: Date(),
-                        maximumUnits: maximumLostInsulin,
-                        candidates: lostInsulinCandidates,
-                        onBook: onBookLostInsulin
-                    )
+                // The presenting screen closes this sheet with the whole insulin effect screen
+                LostInsulinBookingView(booking: lostInsulinBooking, now: Date())
                     .environmentObject(displayGlucosePreference)
-                }
             }
         }
     }
 
     private var lostInsulinSection: some View {
-        let footer = assessment.lostInsulin == nil
+        let estimate = lostInsulinBooking.estimate()
+        let alreadyBooked = lostInsulinBooking.alreadyBooked()
+        let explanation = estimate == nil
             ? NSLocalizedString("Insulin that leaked out never arrived. Booking it takes it out of active insulin, so Loop doses for it. Book only what you are sure did not arrive.", comment: "Footer of the lost insulin section without an estimate")
             : NSLocalizedString("Estimated from the rise that neither insulin nor the entered carbs explain, matched against the insulin delivered from 3 hours before the leak until now, and never more than the insulin still active or the maximum bolus. It errs low and cannot tell lost insulin apart from missing carbs, stress or illness. Booking takes it out of active insulin, so Loop doses for it.", comment: "Footer of the lost insulin section with an estimate")
+        let levelNote = NSLocalizedString("The level above leaves booked insulin out of account: it keeps warning as long as glucose does not respond, because the pod may still be leaking. Only the estimate takes it into account.", comment: "Added to the footer of the lost insulin section while lost insulin is booked")
+        let footer = alreadyBooked == nil ? explanation : explanation + "\n\n" + levelNote
         return Section(header: Text(NSLocalizedString("Lost Insulin", comment: "Header of the lost insulin section")), footer: Text(footer)) {
-            if let estimate = assessment.lostInsulin {
+            if let alreadyBooked {
+                HStack {
+                    Text(NSLocalizedString("Already booked (6 h)", comment: "Label of the lost insulin booked within the last six hours"))
+                    Spacer()
+                    Text(LostInsulinEntry.formatted(alreadyBooked))
+                        .foregroundColor(.secondary)
+                }
+            }
+            if let estimate {
                 HStack {
                     Text(NSLocalizedString("Estimated lost", comment: "Label of the lost insulin estimate"))
                     Spacer()
@@ -270,7 +268,7 @@ struct InsulinEffectMonitorSettingsView: View {
             .disabled(!store.settings.isEnabled)
 
             Section(footer: Text(String(
-                format: NSLocalizedString("Loop books the estimate on its own only while a correction is visibly not working: glucose at or above %1$@ has fallen by at most a third of what the insulin of the last hour should have done. On top of that, at or above the glucose threshold and within these limits; manual bookings count against them. The higher dose follows at the next pod communication. A false alarm (carbs not entered, stress, illness, sensor error) leads to extra insulin.", comment: "Footer of the automatic lost insulin booking settings (1: glucose)"),
+                format: NSLocalizedString("Loop books the estimate on its own only at \"Attention\" and while a correction is visibly not working: glucose at or above %1$@ has fallen by at most a third of what the insulin of the last hour should have done. On top of that, at or above the glucose threshold and within these limits; manual bookings count against them, and so do automatic bookings you deleted. The higher dose follows at the next pod communication. A false alarm (carbs not entered, stress, illness, sensor error) leads to extra insulin.", comment: "Footer of the automatic lost insulin booking settings (1: glucose)"),
                 correctionGlucose
             ))) {
                 Toggle(NSLocalizedString("Book Automatically", comment: "Switch for automatic lost insulin booking"), isOn: $store.settings.automaticBookingEnabled)

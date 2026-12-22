@@ -22,6 +22,7 @@ extension UserDefaults {
         case removedActiveTherapyProfileID = "com.loopkit.Loop.activeTherapyProfileID"
         case insulinEffectMonitorSettings = "com.loopkit.Loop.insulinEffectMonitorSettings"
         case lostInsulinEntries = "com.loopkit.Loop.lostInsulinEntries"
+        case deletedLostInsulinBookings = "com.loopkit.Loop.deletedLostInsulinBookings"
         case lastLostInsulinNotification = "com.loopkit.Loop.lastLostInsulinNotification"
         case statusChartTimeWindow = "com.loopkit.Loop.statusChartTimeWindow"
         case automationHistory = "com.loopkit.Loop.automationHistory"
@@ -197,6 +198,24 @@ extension UserDefaults {
                 set(data, forKey: Key.lostInsulinEntries.rawValue)
             } catch {
                 assertionFailure("Unable to encode lost insulin entries")
+            }
+        }
+    }
+
+    /// Automatic bookings the user deleted; they still count against the automatic booking's limits.
+    var deletedLostInsulinBookings: [DeletedLostInsulinBooking] {
+        get {
+            guard let data = object(forKey: Key.deletedLostInsulinBookings.rawValue) as? Data else {
+                return []
+            }
+            return (try? JSONDecoder().decode([DeletedLostInsulinBooking].self, from: data)) ?? []
+        }
+        set {
+            do {
+                let data = try JSONEncoder().encode(newValue)
+                set(data, forKey: Key.deletedLostInsulinBookings.rawValue)
+            } catch {
+                assertionFailure("Unable to encode deleted lost insulin bookings")
             }
         }
     }
