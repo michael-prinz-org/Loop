@@ -460,9 +460,13 @@ class LoopDataManagerTests: XCTestCase {
         // DIY: loop decision + post-dose remote-recommendation decision. Wait for
         // both so the second (async) store can't leak into a later test.
         dosingDecisionStore.storeExpectation!.expectedFulfillmentCount = 2
+        // A late extra store must not fulfill this expectation again: that throws an API violation and
+        // crashes whichever test is running then (seen in SettingsManagerTests on CI).
+        dosingDecisionStore.storeExpectation!.assertForOverFulfill = false
         settingsProvider.dosingEnabled = false
 
         await fulfillment(of: [dosingDecisionStore.storeExpectation!], timeout: 1.0)
+        dosingDecisionStore.storeExpectation = nil
 
         let expectedAutomaticDoseRecommendation = AutomaticDoseRecommendation(basalAdjustment: .cancel, direction: .decrease)
         XCTAssertEqual(deliveryDelegate.lastEnact.bolus, expectedAutomaticDoseRecommendation.bolusUnits)
