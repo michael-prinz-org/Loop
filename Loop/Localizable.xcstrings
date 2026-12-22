@@ -245,14 +245,14 @@
         }
       }
     },
-    "Loop books the estimate on its own only at \"Attention\" and while a correction is visibly not working: glucose at or above %1$@ has fallen by at most a third of what the insulin of the last hour should have done. On top of that, at or above the glucose threshold and within these limits; manual bookings count against them, and so do automatic bookings you deleted. The higher dose follows at the next pod communication. A false alarm (carbs not entered, stress, illness, sensor error) leads to extra insulin." : {
-      "comment" : "Footer of the automatic lost insulin booking settings (1: glucose)",
+    "Loop books the estimate on its own only at \"Attention\" and while a correction is visibly not working: glucose has fallen by at most a third of what the insulin of the last hour should have done. On top of that, at or above the glucose threshold and within these limits; manual bookings count against them, and so do automatic bookings you deleted. The higher dose follows at the next pod communication. A false alarm (carbs not entered, stress, illness, sensor error) leads to extra insulin." : {
+      "comment" : "Footer of the automatic lost insulin booking settings",
       "extractionState" : "manual",
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Loop bucht die Schätzung nur bei „Achtung“ selbst und nur, wenn eine Korrektur sichtbar nicht wirkt: Ein Blutzucker ab %1$@ ist um höchstens ein Drittel dessen gefallen, was das Insulin der letzten Stunde hätte bewirken sollen. Zusätzlich ab der Glukoseschwelle und innerhalb dieser Grenzen; manuelle Buchungen zählen mit, ebenso automatische, die du gelöscht hast. Die höhere Dosis folgt bei der nächsten Pod-Kommunikation. Ein Fehlalarm (nicht eingegebene KH, Stress, Krankheit, Sensorfehler) führt zu zusätzlichem Insulin."
+            "value" : "Loop bucht die Schätzung nur bei „Achtung“ selbst und nur, wenn eine Korrektur sichtbar nicht wirkt: Der Blutzucker ist um höchstens ein Drittel dessen gefallen, was das Insulin der letzten Stunde hätte bewirken sollen. Zusätzlich ab der Glukoseschwelle und innerhalb dieser Grenzen; manuelle Buchungen zählen mit, ebenso automatische, die du gelöscht hast. Die höhere Dosis folgt bei der nächsten Pod-Kommunikation. Ein Fehlalarm (nicht eingegebene KH, Stress, Krankheit, Sensorfehler) führt zu zusätzlichem Insulin."
           }
         }
       }
@@ -26752,6 +26752,18 @@
         }
       }
     },
+    "Lower values warn earlier but more often. A level is shown once it holds for two loop cycles in a row. \"Watch\" appears when one check is exceeded, \"Attention\" when they confirm each other or glucose above 180 mg/dL fell by at most a third of what the insulin of the last hour should have done. With more than 5 g of active carbs, at most \"Watch\"." : {
+      "comment" : "Footer of the insulin effect monitor thresholds",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Niedrigere Werte warnen früher, aber öfter. Eine Stufe wird angezeigt, sobald sie zwei Loop-Zyklen hintereinander besteht. „Beobachten“ erscheint, wenn eine Prüfung überschritten ist, „Achtung“, wenn sich die Prüfungen gegenseitig bestätigen oder ein Blutzucker über 180 mg/dL um höchstens ein Drittel dessen gefallen ist, was das Insulin der letzten Stunde hätte bewirken sollen. Bei mehr als 5 g aktiven Kohlenhydraten höchstens „Beobachten“."
+          }
+        }
+      }
+    },
     "Make sure to keep Notifications and Time Sensitive Notifications turned ON in iOS Settings to receive essential safety and maintenance notifications." : {
       "comment" : "Time sensitive notifications callout message when Critical Alerts are unavailable"
     },
@@ -35181,6 +35193,18 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "显示Loop上一次的错误"
+          }
+        }
+      }
+    },
+    "Shows on the main screen and on the watch (\"!\") when glucose rises although insulin should lower it, e.g. because of a leaking pod. Display only; dosing is not changed." : {
+      "comment" : "Footer of the insulin effect monitor switch",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zeigt auf dem Hauptbildschirm und auf der Watch („!“) an, wenn der Blutzucker steigt, obwohl das Insulin ihn senken sollte, z. B. wegen eines undichten Pods. Nur Anzeige; die Dosierung wird nicht geändert."
           }
         }
       }
@@ -43882,30 +43906,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%1$@, undicht seit %2$@"
-          }
-        }
-      }
-    },
-    "Shows on the main screen and on the watch (\"!\") when glucose rises although insulin should lower it, e.g. because of a leaking pod. The monitor itself changes no dosing; only lost insulin that you or the automatic booking book does." : {
-      "comment" : "Footer of the insulin effect monitor switch",
-      "extractionState" : "manual",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Zeigt auf dem Hauptbildschirm und auf der Watch („!“) an, wenn der Blutzucker steigt, obwohl das Insulin ihn senken sollte, z. B. wegen eines undichten Pods. Der Monitor selbst ändert keine Dosierung; das tut nur verlorenes Insulin, das du oder die automatische Buchung bucht."
-          }
-        }
-      }
-    },
-    "Lower values warn earlier but more often. A level is shown once it holds for two loop cycles in a row. \"Watch\" appears when one check is exceeded, \"Attention\" when they confirm each other or glucose at or above %1$@ fell by at most a third of what the insulin of the last hour should have done. With more than %2$@ of active carbs, at most \"Watch\"." : {
-      "comment" : "Footer of the insulin effect monitor thresholds (1: glucose, 2: amount of carbs)",
-      "extractionState" : "manual",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Niedrigere Werte warnen früher, aber öfter. Eine Stufe wird angezeigt, sobald sie zwei Loop-Zyklen hintereinander besteht. „Beobachten“ erscheint, wenn eine Prüfung überschritten ist, „Achtung“, wenn sich die Prüfungen gegenseitig bestätigen oder ein Blutzucker ab %1$@ um höchstens ein Drittel dessen gefallen ist, was das Insulin der letzten Stunde hätte bewirken sollen. Bei mehr als %2$@ aktiven Kohlenhydraten höchstens „Beobachten“."
           }
         }
       }

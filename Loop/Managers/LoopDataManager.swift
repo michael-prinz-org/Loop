@@ -59,10 +59,12 @@ final class LoopDataManager: ObservableObject {
         guard (lastLoopCompleted ?? .distantPast) < date else { return }
         lastLoopCompleted = date
     }
-    /// Whether delivered insulin is lowering glucose as expected, judged from the pump's records alone: booking
-    /// lost insulin does not quieten it. Dosing reads it only through lost insulin that the user or the automatic
-    /// booking books from its estimate.
+    /// Display only: whether delivered insulin is lowering glucose as expected, judged from the pump's records
+    /// alone, so booking lost insulin does not quieten it. Nothing reads it for dosing.
     var insulinEffectAssessment: InsulinEffectAssessment { insulinEffectAssessments.shown }
+    /// How much insulin was probably lost, less what is already booked. It changes dosing only once the user or the
+    /// automatic booking books it.
+    var lostInsulinEstimate: LostInsulinEstimate? { insulinEffectAssessments.estimate }
     private var insulinEffectAssessments = InsulinEffectAssessments()
 
     @Published private(set) var publishedMostRecentGlucoseDataDate: Date?
@@ -572,27 +574,28 @@ final class LoopDataManager: ObservableObject {
         if settings.isEnabled, var input = displayState.input, input.doses.contains(where: { $0.isLostInsulin }) {
             input.doses.removeAll { $0.isLostInsulin }
             let output = await LoopCycle.runAlgorithm(input: input)
-            assessmentAsDelivered = assessInsulinEffect(at: date, input: input, output: output, settings: settings)
+            assessmentAsDelivered = InsulinEffectMonitor.assess(monitorInput(at: date, input: input, output: output), settings: settings)
         }
 
         // Read after the run above, so that a booking made meanwhile is in it
         guard let input = displayState.input, let output = displayState.output else {
             return
         }
-        let corrected = assessInsulinEffect(at: date, input: input, output: output, settings: settings)
-        insulinEffectAssessments.update(asDelivered: assessmentAsDelivered ?? corrected, corrected: corrected)
-        lostInsulin.handle(insulinEffectAssessments.corrected, settings: settings)
+        let correctedInput = monitorInput(at: date, input: input, output: output)
+        let corrected = InsulinEffectMonitor.assess(correctedInput, settings: settings)
+        insulinEffectAssessments.update(asDelivered: assessmentAsDelivered ?? corrected, corrected: corrected) { assessment in
+            LostInsulinEstimator.Input(monitorInput: correctedInput, input: input, output: output).flatMap {
+                LostInsulinEstimator.estimate(from: $0, assessment: assessment)
+            }
+        }
+        lostInsulin.handle(insulinEffectAssessments.estimate, assessment: insulinEffectAssessments.corrected,
+                           settings: UserDefaults.standard.lostInsulinSettings)
     }
 
-    private func assessInsulinEffect(
-        at date: Date,
-        input: StoredDataAlgorithmInput,
-        output: AlgorithmOutput<StoredCarbEntry>,
-        settings: InsulinEffectMonitorSettings
-    ) -> InsulinEffectAssessment {
+    private func monitorInput(at date: Date, input: StoredDataAlgorithmInput, output: AlgorithmOutput<StoredCarbEntry>) -> InsulinEffectMonitorInput {
         var monitorInput = InsulinEffectMonitorInput(now: date, input: input, output: output)
         monitorInput.readings = InsulinEffectMonitorInput.readings(from: input.glucoseHistory, now: date)
-        return InsulinEffectMonitor.assess(monitorInput, settings: settings)
+        return monitorInput
     }
 
     func recommendManualBolus(
@@ -696,7 +699,7 @@ extension LoopDataManager: LostInsulinManagerHost {
     var lostInsulinCycleState: LostInsulinCycleState? {
         guard let input = displayState.input else { return nil }
         return LostInsulinCycleState(
-            deliveries: InsulinEffectMonitorInput.Delivery.throughThePump(input.doses),
+            deliveries: LostInsulinDelivery.throughThePump(input.doses),
             insulinModel: input.recommendationInsulinModel,
             activeInsulin: max(0, displayState.activeInsulin?.value ?? 0),
             maxBolus: input.maxBolus

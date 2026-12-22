@@ -1775,7 +1775,7 @@ final class StatusTableViewController: LoopChartsTableViewController {
         let detailView = InsulinEffectDetailView(
             assessment: loopManager.insulinEffectAssessment,
             lostInsulinBooking: LostInsulinBooking(
-                estimate: { [weak self] in self?.loopManager.insulinEffectAssessment.lostInsulin },
+                estimate: { [weak self] in self?.loopManager.lostInsulinEstimate },
                 alreadyBooked: { lostInsulin.recentlyBooked },
                 maximumUnits: { lostInsulin.maximum(at: $0) },
                 candidates: { lostInsulin.candidates(lostFrom: $0) },

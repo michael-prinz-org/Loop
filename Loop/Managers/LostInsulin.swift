@@ -285,35 +285,48 @@ final class LostInsulinAdjustedDoseStore: DoseStoreProtocol {
     var lastAddedPumpData: Date { base.lastAddedPumpData }
 }
 
-/// The insulin effect monitor's two readings of a loop cycle. They differ only while lost insulin is booked.
+/// The insulin effect monitor's two readings of a loop cycle, and the estimate of the insulin lost. The readings
+/// differ only while lost insulin is booked.
 ///
 /// Booked lost insulin leaves insulin on board and insulin effects, so a monitor that read the corrected doses would
 /// calm down with every booking, although the pod may still be leaking. What is shown therefore comes from the pump's
 /// records alone. The estimate and the automatic booking need the corrected doses instead, or they would find the
 /// loss that is already booked all over again.
 struct InsulinEffectAssessments: Equatable {
-    /// From the pump's records, as if nothing had been booked: the level on the screens and the watch. Its lost
-    /// insulin estimate is the one of `corrected`.
+    /// From the pump's records, as if nothing had been booked: the level on the screens and the watch
     private(set) var shown = InsulinEffectAssessment.unknown(at: .distantPast)
     /// With booked lost insulin deducted: what the estimate, its notification and the automatic booking go by
     private(set) var corrected = InsulinEffectAssessment.unknown(at: .distantPast)
+    /// Only while both readings show a warning level
+    private(set) var estimate: LostInsulinEstimate?
 
     /// Takes over the evaluations of a loop cycle, each held back by its own previous one.
-    mutating func update(asDelivered: InsulinEffectAssessment, corrected newCorrected: InsulinEffectAssessment) {
+    ///
+    /// An estimate goes with the levels as they are shown, not with this evaluation's signals: while a level is still
+    /// held back, an estimate would invite dosing for a rise the monitor has not confirmed.
+    ///
+    /// - Parameter makeEstimate: Called with `corrected`, and only when an estimate can be shown
+    mutating func update(
+        asDelivered: InsulinEffectAssessment,
+        corrected newCorrected: InsulinEffectAssessment,
+        makeEstimate: (InsulinEffectAssessment) -> LostInsulinEstimate?
+    ) {
         shown = InsulinEffectMonitor.persisting(asDelivered, after: shown)
         corrected = InsulinEffectMonitor.persisting(newCorrected, after: corrected)
-        if !shown.level.isWarning {
-            // Never an estimate under a level that does not warn
-            corrected.lostInsulin = nil
-        }
-        shown.lostInsulin = corrected.lostInsulin
+        estimate = shown.level.isWarning && corrected.level.isWarning ? makeEstimate(corrected) : nil
     }
 
     /// After lost insulin was booked or deleted: the estimate no longer fits the doses. The levels stay.
     mutating func dropEstimate() {
-        shown.lostInsulin = nil
-        corrected.lostInsulin = nil
+        estimate = nil
     }
+}
+
+/// Insulin delivered, lost insulin negative
+struct LostInsulinDelivery {
+    let start: Date
+    let end: Date
+    let units: LoopQuantity
 }
 
 /// How much insulin was probably lost, when the leak began, and which doses it is taken from.
@@ -366,6 +379,49 @@ enum LostInsulinEstimator {
     /// it of a bound counts as on that bound.
     static let negligible = 1e-9
 
+    /// What an estimate needs from a loop cycle, over the monitor's lookback window.
+    struct Input {
+        var now: Date
+        /// The date of the latest sensor reading
+        var latestReading: Date
+        var counteraction: [InsulinEffectMonitorInput.Rate]
+        /// What the entered carbs explain, interval by interval, from Loop's own dynamic absorption
+        var carbEffects: [InsulinEffectMonitorInput.Rate]
+        var insulinSensitivity: LoopQuantity
+        var insulinModel: LoopAlgorithm.InsulinModel
+        var deliveries: [LostInsulinDelivery]
+        var maxBolus: LoopQuantity
+    }
+
+    /// The estimate under `assessment`, which must have booked lost insulin deducted.
+    ///
+    /// From the first warning level on, but never with more than the monitor's `maximumCarbsOnBoard` active: a rise
+    /// during a meal has a likelier explanation than a leak, and dynamic absorption is least reliable while carbs are
+    /// still absorbing. The carb limit is its own condition here, not a by-product of the level.
+    static func estimate(from input: Input, assessment: InsulinEffectAssessment) -> LostInsulinEstimate? {
+        guard assessment.level.isWarning,
+              hasFewCarbsOnBoard(assessment),
+              let activeInsulin = assessment.insulinOnBoard else {
+            return nil
+        }
+        return estimate(
+            counteraction: input.counteraction,
+            carbEffects: input.carbEffects,
+            latest: input.latestReading,
+            insulinSensitivity: input.insulinSensitivity,
+            insulinModel: input.insulinModel,
+            deliveries: input.deliveries,
+            activeInsulin: activeInsulin,
+            maxBolus: input.maxBolus,
+            now: input.now
+        )
+    }
+
+    static func hasFewCarbsOnBoard(_ assessment: InsulinEffectAssessment) -> Bool {
+        let carbsOnBoard = assessment.carbsOnBoard?.doubleValue(for: .gram) ?? 0
+        return carbsOnBoard <= InsulinEffectMonitor.maximumCarbsOnBoard.doubleValue(for: .gram)
+    }
+
     /// - Parameters:
     ///   - counteraction: The insulin counteraction of the lookback window.
     ///   - carbEffects: What the entered carbs explain over the same window.
@@ -379,7 +435,7 @@ enum LostInsulinEstimator {
         latest: Date,
         insulinSensitivity: LoopQuantity,
         insulinModel: LoopAlgorithm.InsulinModel,
-        deliveries: [InsulinEffectMonitorInput.Delivery],
+        deliveries: [LostInsulinDelivery],
         activeInsulin: LoopQuantity,
         maxBolus: LoopQuantity,
         now: Date
@@ -465,7 +521,7 @@ enum LostInsulinEstimator {
     /// negative bolus sits at the time of the portion it was booked for.
     static func candidatePortions(
         lostFrom date: Date,
-        deliveries: [InsulinEffectMonitorInput.Delivery],
+        deliveries: [LostInsulinDelivery],
         insulinModel: LoopAlgorithm.InsulinModel,
         now: Date
     ) -> [LostInsulinEntry.Portion] {
@@ -575,7 +631,49 @@ enum LostInsulinEstimator {
     }
 }
 
-extension InsulinEffectMonitorInput.Delivery {
+extension LostInsulinEstimator.Input {
+    /// From the loop cycle that `monitorInput` was made from, booked lost insulin deducted. Nil without a sensor
+    /// reading or an insulin sensitivity.
+    init?(monitorInput: InsulinEffectMonitorInput, input: StoredDataAlgorithmInput, output: AlgorithmOutput<StoredCarbEntry>) {
+        guard let latest = monitorInput.readings.last, let sensitivity = monitorInput.insulinSensitivity else { return nil }
+        let now = monitorInput.now
+        let start = now.addingTimeInterval(-InsulinEffectMonitor.lookback)
+        self.init(
+            now: now,
+            latestReading: latest.date,
+            counteraction: monitorInput.counteraction,
+            // `output.effects.carbs` only reaches back as far as retrospective correction needs, which is shorter than
+            // the lookback, so the effect is recomputed from the same absorption status over the whole window.
+            carbEffects: Self.rates(of: output.effects.carbStatus.dynamicGlucoseEffects(
+                from: start,
+                to: now,
+                carbRatios: input.carbRatio,
+                insulinSensitivitiesMgdlPerUnit: input.sensitivityMgdlPerUnit,
+                absorptionModel: input.carbAbsorptionModel.model
+            )),
+            insulinSensitivity: sensitivity,
+            insulinModel: input.recommendationInsulinModel,
+            deliveries: LostInsulinDelivery.throughThePump(input.doses.filter { $0.endDate >= start.addingTimeInterval(-LostInsulinEstimator.deliveryWindow) }),
+            maxBolus: LoopQuantity(unit: .internationalUnit, doubleValue: input.maxBolus)
+        )
+    }
+
+    /// A cumulative glucose effect as the rate of each of its intervals.
+    static func rates(of effects: [LoopAlgorithm.GlucoseEffect]) -> [InsulinEffectMonitorInput.Rate] {
+        zip(effects, effects.dropFirst()).compactMap { previous, current in
+            let minutes = current.startDate.timeIntervalSince(previous.startDate).minutes
+            guard minutes > 0 else { return nil }
+            let change = current.mgdl - previous.mgdl
+            return InsulinEffectMonitorInput.Rate(
+                start: previous.startDate,
+                end: current.startDate,
+                rate: LoopQuantity(unit: .milligramsPerDeciliterPerMinute, doubleValue: change / minutes)
+            )
+        }
+    }
+}
+
+extension LostInsulinDelivery {
     /// A dose of the loop cycle's input; lost insulin is negative.
     init(_ dose: SimpleInsulinDose) {
         self.init(start: dose.startDate, end: dose.endDate, units: LoopQuantity(unit: .internationalUnit, doubleValue: dose.volume))
@@ -636,26 +734,24 @@ extension InsulinEffectMonitorInput.Delivery {
 
 /// When Loop books lost insulin on its own, and how much.
 enum LostInsulinAutoBooking {
-    /// The units to book now, or nil. Books only at "Attention", which has held for two evaluations, while a
-    /// correction is visibly not working, at or above the glucose threshold, within the per-booking and per-period
-    /// limits, and not sooner than the minimum interval after the last booking. Manual bookings count against the
-    /// limits, and so do automatic ones the user `deleted`; for those the minimum interval starts at the deletion.
+    /// The units of `estimate` to book now, or nil. Books only at "Attention", which has held for two evaluations,
+    /// while a correction is visibly not working, at or above the glucose threshold, within the per-booking and
+    /// per-period limits, and not sooner than the minimum interval after the last booking. Manual bookings count
+    /// against the limits, and so do automatic ones the user `deleted`; for those the minimum interval starts at the
+    /// deletion.
     ///
     /// - Parameter assessment: With booked lost insulin deducted (`InsulinEffectAssessments.corrected`)
     static func units(
-        for assessment: InsulinEffectAssessment,
-        settings: InsulinEffectMonitorSettings,
+        of estimate: LostInsulinEstimate,
+        assessment: InsulinEffectAssessment,
+        settings: LostInsulinSettings,
         booked: [LostInsulinEntry],
         deleted: [DeletedLostInsulinBooking],
         now: Date
     ) -> LoopQuantity? {
-        guard settings.isEnabled,
-              settings.automaticBookingEnabled,
+        guard settings.automaticBookingEnabled,
               assessment.level >= .attention,
-              // The most leak-specific signal there is: insulin is being given and glucose does not come down.
-              // The other combinations also fit an under-bolused meal, where the insulin on board is real.
-              assessment.signals.contains(.correctionNotWorking),
-              let estimate = assessment.lostInsulin,
+              isCorrectionNotWorking(assessment),
               let glucose = assessment.glucose,
               glucose >= settings.automaticBookingMinimumGlucose else {
             return nil
@@ -676,5 +772,21 @@ enum LostInsulinAutoBooking {
             estimate.units.doubleValue(for: .internationalUnit),
             atMost: settings.automaticBookingMaximumPerBooking.doubleValue(for: .internationalUnit), remaining
         ).map { LoopQuantity(unit: .internationalUnit, doubleValue: $0) }
+    }
+
+    /// Whether glucose fell by at most a third of what the insulin of the last hour should have done. The most
+    /// leak-specific sign there is: insulin is being given and glucose does not come down. The monitor's other signals
+    /// also fit an under-bolused meal, where the insulin on board is real.
+    ///
+    /// The same test as the monitor's `correctionNotWorking` signal, less its fixed 180 mg/dL: the automatic booking
+    /// has a glucose threshold of its own, which may be lower.
+    static func isCorrectionNotWorking(_ assessment: InsulinEffectAssessment) -> Bool {
+        guard let hourChange = assessment.hourChange?.doubleValue(for: .milligramsPerDeciliter),
+              let expectedDrop = assessment.expectedHourDrop?.doubleValue(for: .milligramsPerDeciliter) else {
+            return false
+        }
+        return expectedDrop >= InsulinEffectMonitor.minimumExpectedHourDrop.doubleValue(for: .milligramsPerDeciliter)
+            && -hourChange <= expectedDrop / 3
+            && LostInsulinEstimator.hasFewCarbsOnBoard(assessment)
     }
 }

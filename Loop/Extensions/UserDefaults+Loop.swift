@@ -21,6 +21,7 @@ extension UserDefaults {
         case removedTherapyProfiles = "com.loopkit.Loop.therapyProfiles"
         case removedActiveTherapyProfileID = "com.loopkit.Loop.activeTherapyProfileID"
         case insulinEffectMonitorSettings = "com.loopkit.Loop.insulinEffectMonitorSettings"
+        case lostInsulinSettings = "com.loopkit.Loop.lostInsulinSettings"
         case lostInsulinEntries = "com.loopkit.Loop.lostInsulinEntries"
         case deletedLostInsulinBookings = "com.loopkit.Loop.deletedLostInsulinBookings"
         case lastLostInsulinNotification = "com.loopkit.Loop.lastLostInsulinNotification"
@@ -180,6 +181,30 @@ extension UserDefaults {
                 set(data, forKey: Key.insulinEffectMonitorSettings.rawValue)
             } catch {
                 assertionFailure("Unable to encode insulin effect monitor settings")
+            }
+        }
+    }
+
+    /// Earlier versions kept these among the insulin effect monitor's settings. They are taken over the first time
+    /// they are read, because the next change to the monitor's settings drops them there.
+    var lostInsulinSettings: LostInsulinSettings {
+        get {
+            if let data = object(forKey: Key.lostInsulinSettings.rawValue) as? Data {
+                return (try? JSONDecoder().decode(LostInsulinSettings.self, from: data)) ?? LostInsulinSettings()
+            }
+            guard let data = object(forKey: Key.insulinEffectMonitorSettings.rawValue) as? Data,
+                  let settings = LostInsulinSettings(monitorSettingsData: data) else {
+                return LostInsulinSettings()
+            }
+            self.lostInsulinSettings = settings
+            return settings
+        }
+        set {
+            do {
+                let data = try JSONEncoder().encode(newValue)
+                set(data, forKey: Key.lostInsulinSettings.rawValue)
+            } catch {
+                assertionFailure("Unable to encode lost insulin settings")
             }
         }
     }

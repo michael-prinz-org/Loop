@@ -15,7 +15,7 @@ import LoopKit
 /// What booking lost insulin needs from the latest loop cycle.
 struct LostInsulinCycleState {
     /// What the pump delivered in the cycle, lost insulin already booked negative; never insulin entered by hand
-    var deliveries: [InsulinEffectMonitorInput.Delivery]
+    var deliveries: [LostInsulinDelivery]
     var insulinModel: LoopAlgorithm.InsulinModel
     /// In U, lost insulin already booked deducted, never below zero
     var activeInsulin: Double
@@ -149,16 +149,18 @@ final class LostInsulinManager {
     /// booking itself found nothing left to book, because that is when you have to step in. Neither contacts the
     /// pod; an automatic booking's dose follows at the next pod communication (ADR 0001).
     ///
-    /// - Parameter assessment: With booked lost insulin deducted (`InsulinEffectAssessments.corrected`)
+    /// - Parameters:
+    ///   - estimate: Nil when no insulin seems lost, or the monitor is off
+    ///   - assessment: With booked lost insulin deducted (`InsulinEffectAssessments.corrected`)
     /// - Returns: The automatic booking under way, if one was started, so a caller can wait for it.
     @discardableResult
-    func handle(_ assessment: InsulinEffectAssessment, settings: InsulinEffectMonitorSettings) -> Task<Void, Never>? {
-        guard settings.isEnabled, let estimate = assessment.lostInsulin else {
+    func handle(_ estimate: LostInsulinEstimate?, assessment: InsulinEffectAssessment, settings: LostInsulinSettings) -> Task<Void, Never>? {
+        guard let estimate else {
             return nil
         }
         let date = now()
-        if settings.automaticBookingEnabled,
-           let units = LostInsulinAutoBooking.units(for: assessment, settings: settings, booked: store.entries, deleted: store.deletedBookings, now: date) {
+        if let units = LostInsulinAutoBooking.units(of: estimate, assessment: assessment, settings: settings,
+                                                    booked: store.entries, deleted: store.deletedBookings, now: date) {
             return Task {
                 guard let booked = await book(units: units, at: estimate.date, isAutomatic: true) else {
                     suggestBookingIfDue(estimate, level: assessment.level, settings: settings, at: date)
@@ -174,9 +176,9 @@ final class LostInsulinManager {
     }
 
     /// The suggestion to book, when it is switched on, the level is high enough and the last one is old enough.
-    private func suggestBookingIfDue(_ estimate: LostInsulinEstimate, level: InsulinEffectLevel, settings: InsulinEffectMonitorSettings, at date: Date) {
-        guard settings.lostInsulinNotificationsEnabled,
-              level >= settings.lostInsulinNotificationLevel,
+    private func suggestBookingIfDue(_ estimate: LostInsulinEstimate, level: InsulinEffectLevel, settings: LostInsulinSettings, at date: Date) {
+        guard settings.notificationsEnabled,
+              level >= settings.notificationLevel,
               defaults.lastLostInsulinNotification.map({ date.timeIntervalSince($0) >= Self.notificationInterval }) ?? true else {
             return
         }

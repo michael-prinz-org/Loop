@@ -250,7 +250,6 @@ final class InsulinEffectMonitorTests: XCTestCase {
         XCTAssertEqual(decoded.unexplainedRateThreshold.doubleValue(for: .milligramsPerDeciliterPerMinute), 3)
         XCTAssertEqual(decoded.discrepancyThreshold.doubleValue(for: .milligramsPerDeciliter), 40)
         XCTAssertEqual(decoded.carbAllowanceDuration.doubleValue(for: .minute), 120)
-        XCTAssertEqual(decoded.lostInsulinNotificationLevel, .watch)
 
         let roundTripped = try JSONDecoder().decode(InsulinEffectMonitorSettings.self, from: JSONEncoder().encode(decoded))
         XCTAssertEqual(roundTripped, decoded)
