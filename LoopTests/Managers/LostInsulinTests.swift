@@ -1137,8 +1137,8 @@ final class LostInsulinTests: XCTestCase {
         // A sum of portions can miss the step by a rounding error; rounded down with three decimals this was 1,149
         XCTAssertEqual(german.string(from: NSNumber(value: 1.15 - 1e-12)), "1,15")
         XCTAssertEqual(german.string(from: NSNumber(value: 1.15 + 1e-12)), "1,15")
-        XCTAssertEqual(german.string(from: 1.2), "1,2")
-        XCTAssertEqual(german.string(from: 3), "3")
+        XCTAssertEqual(german.string(from: NSNumber(value: 1.2)), "1,2")
+        XCTAssertEqual(german.string(from: NSNumber(value: 3)), "3")
     }
 
     func testTypedAmountIsCutOffAfterTwoDecimals() {
