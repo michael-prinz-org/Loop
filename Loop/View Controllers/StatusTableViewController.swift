@@ -689,7 +689,12 @@ final class StatusTableViewController: LoopChartsTableViewController {
         }
 
         if currentContext.contains(.insulin) {
-            doseEntries = try? await loopManager.doseStoreWithLostInsulin.getNormalizedDoseEntries(start: startDate, end: nil)
+            // The pump's records, and lost insulin as one point per leak rather than one per dose it is taken off
+            if let doses = try? await loopManager.doseStore.getNormalizedDoseEntries(start: startDate, end: nil) {
+                doseEntries = LostInsulinAdjustedDoseStore.merged(
+                    doses, LostInsulinEntry.chartDoses(of: loopManager.lostInsulinStore.entries, from: startDate)
+                )
+            }
             iobValues = loopManager.iobValues.filterDateRange(startDate, nil)
             totalDelivery = await loopManager.totalDeliveredToday()?.value
         }

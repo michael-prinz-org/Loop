@@ -116,12 +116,30 @@ extension LostInsulinEntry {
         }
     }
 
-    /// "0.85 U"
-    static func formatted(_ units: LoopQuantity) -> String {
+    /// Amounts are shown, typed in and read with at most this many decimals.
+    static let maximumFractionDigits = 2
+
+    /// Rounds to the nearest: an estimate is a sum of portions, so 1.15 U can arrive a rounding error below 1.15,
+    /// and rounding down would show less than what is meant.
+    static func amountFormatter(locale: Locale = .current) -> NumberFormatter {
         let formatter = NumberFormatter()
+        formatter.locale = locale
         formatter.numberStyle = .decimal
         formatter.minimumFractionDigits = 0
-        formatter.maximumFractionDigits = 2
+        formatter.maximumFractionDigits = maximumFractionDigits
+        formatter.roundingMode = .halfEven
+        return formatter
+    }
+
+    /// `text`, being typed in, cut off after `maximumFractionDigits` decimals.
+    static func limitingDecimals(of text: String, decimalSeparator: String) -> String {
+        guard let separator = text.range(of: decimalSeparator) else { return text }
+        return String(text[..<separator.upperBound] + text[separator.upperBound...].prefix(maximumFractionDigits))
+    }
+
+    /// "0.85 U"
+    static func formatted(_ units: LoopQuantity) -> String {
+        let formatter = amountFormatter()
         let number = formatter.string(from: NSNumber(value: units.doubleValue(for: .internationalUnit))) ?? ""
         return String(format: NSLocalizedString("%@ U", comment: "An amount of insulin (1: number of units)"), number)
     }
@@ -138,16 +156,48 @@ extension LostInsulinEntry {
         let halfHour: TimeInterval = .minutes(30)
         var units: [Date: Double] = [:]
         for portion in portions {
-            let offset = TimeInterval(timeZone.secondsFromGMT(for: portion.date))
-            let localTime = portion.date.timeIntervalSince1970 + offset
-            let start = Date(timeIntervalSince1970: (localTime / halfHour).rounded(.down) * halfHour - offset)
-            units[start, default: 0] += portion.units
+            units[halfHourStart(of: portion.date, timeZone: timeZone), default: 0] += portion.units
         }
         return units
             .sorted { $0.key > $1.key }
             .map { start, sum in
                 HalfHour(interval: DateInterval(start: start, duration: halfHour), units: LoopQuantity(unit: .internationalUnit, doubleValue: sum))
             }
+    }
+
+    /// The start of the half hour on the clock (:00 or :30 in `timeZone`) that `date` falls in.
+    private static func halfHourStart(of date: Date, timeZone: TimeZone) -> Date {
+        let halfHour: TimeInterval = .minutes(30)
+        let offset = TimeInterval(timeZone.secondsFromGMT(for: date))
+        let localTime = date.timeIntervalSince1970 + offset
+        return Date(timeIntervalSince1970: (localTime / halfHour).rounded(.down) * halfHour - offset)
+    }
+
+    /// What the insulin delivery chart draws, oldest first: one negative bolus with the whole amount where the leak
+    /// began, instead of one per portion. Entries whose leaks began in the same half hour on the clock are added up,
+    /// at the earliest of them. Only those from `start` on.
+    ///
+    /// For drawing only. Insulin on board and insulin effects need the portions at their delivery times (`doseEntries`).
+    static func chartDoses(of entries: [LostInsulinEntry], from start: Date, timeZone: TimeZone = .current) -> [DoseEntry] {
+        Dictionary(grouping: entries) { halfHourStart(of: $0.date, timeZone: timeZone) }
+            .values
+            .compactMap { group -> DoseEntry? in
+                guard let first = group.min(by: { $0.date < $1.date }), first.date >= start else { return nil }
+                let volume = -group.reduce(0.0) { $0 + $1.portions.totalUnits }
+                return DoseEntry(
+                    type: .bolus,
+                    startDate: first.date,
+                    endDate: first.date,
+                    value: volume,
+                    unit: .units,
+                    deliveredUnits: volume,
+                    syncIdentifier: "\(syncIdentifierPrefix)chart-\(first.id.uuidString)",
+                    insulinType: first.insulinType,
+                    automatic: false,
+                    manuallyEntered: true
+                )
+            }
+            .sorted { $0.startDate < $1.startDate }
     }
 }
 

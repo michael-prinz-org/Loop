@@ -88,12 +88,8 @@ struct LostInsulinBookingView: View {
     @State private var date: Date
     @FocusState private var amountFocused: Bool
 
-    /// The bolus screen's formatter, so the amount is typed and shown the same way.
-    private static let amountFormatter: NumberFormatter = {
-        let formatter = QuantityFormatter(for: .internationalUnit)
-        formatter.numberFormatter.roundingMode = .down
-        return formatter.numberFormatter
-    }()
+    /// Not the bolus screen's formatter: that one shows three decimals and rounds down, so 1.15 U became 1.149.
+    private static let amountFormatter = LostInsulinEntry.amountFormatter()
 
     init(booking: LostInsulinBooking, now: Date) {
         self.booking = booking
@@ -114,7 +110,8 @@ struct LostInsulinBookingView: View {
     }
 
     private var isMoreThanPossible: Bool {
-        enteredAmount > (maximumAmount ?? 0)
+        // The maximum can sit a rounding error below the amount typed in
+        enteredAmount > (maximumAmount ?? 0) + LostInsulinEstimator.negligible
     }
 
     private func units(_ amount: Double) -> LoopQuantity {
@@ -204,8 +201,11 @@ struct LostInsulinBookingView: View {
                     .foregroundColor(.loopAccent)
                     .focused($amountFocused)
                     .onChange(of: enteredString) { _, newValue in
-                        if newValue.count > 5 {
-                            enteredString = String(newValue.prefix(5))
+                        let limited = String(LostInsulinEntry.limitingDecimals(
+                            of: newValue, decimalSeparator: Self.amountFormatter.decimalSeparator
+                        ).prefix(5))
+                        if limited != newValue {
+                            enteredString = limited
                         }
                     }
                 Text(QuantityFormatter(for: .internationalUnit).localizedUnitStringWithPlurality())

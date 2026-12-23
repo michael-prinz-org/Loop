@@ -1084,6 +1084,71 @@ final class LostInsulinTests: XCTestCase {
         XCTAssertEqual(LostInsulinEntry.halfHours(of: portions, timeZone: nepal).first?.interval.start, minutesAgo(15))
     }
 
+    // MARK: - Chart
+
+    private func leak(minutesAgo minutes: Double, _ portionUnits: [Double]) -> LostInsulinEntry {
+        LostInsulinEntry(
+            id: UUID(),
+            date: minutesAgo(minutes),
+            // Delivered before the leak began, five minutes apart
+            portions: portionUnits.enumerated().map { index, units in
+                LostInsulinEntry.Portion(date: minutesAgo(minutes + Double(index + 1) * 5), units: units)
+            },
+            insulinType: .novolog,
+            isAutomatic: false,
+            bookedDate: now
+        )
+    }
+
+    func testChartShowsOnePointPerLeakWithTheWholeAmount() throws {
+        let doses = LostInsulinEntry.chartDoses(of: [leak(minutesAgo: 70, [0.5, 0.3, 0.4])], from: minutesAgo(360))
+
+        XCTAssertEqual(doses.count, 1)
+        let dose = try XCTUnwrap(doses.first)
+        XCTAssertTrue(dose.isLostInsulin)
+        XCTAssertEqual(dose.startDate, minutesAgo(70))
+        XCTAssertEqual(dose.volume, -1.2, accuracy: 1e-9)
+        // The height in the chart
+        XCTAssertEqual(dose.netBasalUnits, -1.2, accuracy: 1e-9)
+    }
+
+    func testChartAddsUpLeaksOfTheSameHalfHour() throws {
+        let utc = try XCTUnwrap(TimeZone(identifier: "UTC"))
+        // `now` is midnight UTC: 22:35 and 22:50 share a half hour, 23:00 opens the next one
+        let entries = [leak(minutesAgo: 60, [0.2]), leak(minutesAgo: 70, [0.5]), leak(minutesAgo: 85, [0.3, 0.4])]
+        let doses = LostInsulinEntry.chartDoses(of: entries, from: minutesAgo(360), timeZone: utc)
+
+        // Oldest first, at the earliest leak of the half hour
+        XCTAssertEqual(doses.map(\.startDate), [minutesAgo(85), minutesAgo(60)])
+        XCTAssertEqual(doses[0].volume, -1.2, accuracy: 1e-9)
+        XCTAssertEqual(doses[1].volume, -0.2, accuracy: 1e-9)
+    }
+
+    func testChartLeavesOutLeaksBeforeItsStart() {
+        let entries = [leak(minutesAgo: 200, [1]), leak(minutesAgo: 60, [0.5])]
+        XCTAssertEqual(LostInsulinEntry.chartDoses(of: entries, from: minutesAgo(120)).map(\.startDate), [minutesAgo(60)])
+        XCTAssertTrue(LostInsulinEntry.chartDoses(of: [], from: minutesAgo(120)).isEmpty)
+    }
+
+    // MARK: - Amounts
+
+    func testAmountsHaveAtMostTwoDecimals() {
+        let german = LostInsulinEntry.amountFormatter(locale: Locale(identifier: "de_AT"))
+        // A sum of portions can miss the step by a rounding error; rounded down with three decimals this was 1,149
+        XCTAssertEqual(german.string(from: NSNumber(value: 1.15 - 1e-12)), "1,15")
+        XCTAssertEqual(german.string(from: NSNumber(value: 1.15 + 1e-12)), "1,15")
+        XCTAssertEqual(german.string(from: 1.2), "1,2")
+        XCTAssertEqual(german.string(from: 3), "3")
+    }
+
+    func testTypedAmountIsCutOffAfterTwoDecimals() {
+        XCTAssertEqual(LostInsulinEntry.limitingDecimals(of: "1,149", decimalSeparator: ","), "1,14")
+        XCTAssertEqual(LostInsulinEntry.limitingDecimals(of: "1,1", decimalSeparator: ","), "1,1")
+        XCTAssertEqual(LostInsulinEntry.limitingDecimals(of: "1,", decimalSeparator: ","), "1,")
+        XCTAssertEqual(LostInsulinEntry.limitingDecimals(of: "12", decimalSeparator: ","), "12")
+        XCTAssertEqual(LostInsulinEntry.limitingDecimals(of: "", decimalSeparator: ","), "")
+    }
+
     // MARK: - Adjusted dose store
 
     func testAdjustedStoreAddsLostInsulinInDateOrder() async throws {

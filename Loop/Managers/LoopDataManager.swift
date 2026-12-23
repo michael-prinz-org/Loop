@@ -77,7 +77,7 @@ final class LoopDataManager: ObservableObject {
     let analyticsServicesManager: AnalyticsServicesManager?
     let carbStore: CarbStoreProtocol
     /// The pump's dose records, lost insulin **not** deducted. Only for what must show what the pod reported:
-    /// the insulin delivery log, Apple Health and remote uploads. Anything that computes insulin on board or
+    /// the insulin delivery log and chart, Apple Health and remote uploads. Anything that computes insulin on board or
     /// insulin effects must read `doseStoreWithLostInsulin` instead, or it will disagree with the algorithm.
     let doseStore: DoseStoreProtocol
     let lostInsulinStore: LostInsulinStore
