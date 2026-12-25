@@ -506,7 +506,7 @@ final class DeviceDataManager {
     ///
     /// - Parameter forcePumpSync: When `true` (e.g. the user just enabled closed loop) the interval and
     ///   background rules are bypassed: pump data is synced immediately and a dose is enacted.
-    private func checkPumpDataAndLoop(forcePumpSync: Bool = false) async {
+    func checkPumpDataAndLoop(forcePumpSync: Bool = false) async {
         guard !crashRecoveryManager.pendingCrashRecovery else {
             self.log.default("Loop paused pending crash recovery acknowledgement.")
             return
@@ -983,7 +983,7 @@ extension DeviceDataManager {
         do {
             try await pumpManager.enactBolus(doseId: doseId, units: units, activationType: activationType)
         } catch PumpManagerError.uncertainDelivery {
-            // Do not generate notification on uncertain delivery error
+            // Treated as delivered: no failure notification, and callers record the bolus.
         } catch {
             if !activationType.isAutomatic, let error = error as? PumpManagerError {
                 do {
@@ -992,6 +992,7 @@ extension DeviceDataManager {
                     log.error("Error sending bolus failure notification %{public}@", String(describing: error))
                 }
             }
+            throw error
         }
     }
 
@@ -1313,6 +1314,14 @@ extension DeviceDataManager: PumpManagerDelegate {
     
     func pumpManagerWantsDeletion(_ pumpManager: PumpManager) async {
         log.default("Pump manager with identifier '%{public}@' wants deletion", pumpManager.pluginIdentifier)
+
+        let now = Date()
+        let removal = NewPumpEvent(date: now, dose: nil, raw: Data("PumpRemoved \(pumpManager.pluginIdentifier) \(now.timeIntervalSince1970)".utf8), title: "Pump Removed", type: .pumpRemoved)
+        do {
+            try await doseStore.addPumpEvents([removal], lastReconciliation: doseStore.lastPumpEventsReconciliation, replacePendingEvents: false)
+        } catch {
+            log.error("Failed to record pump removal: %{public}@", String(describing: error))
+        }
 
         self.pumpManager = nil
         deliveryUncertaintyAlertManager = nil

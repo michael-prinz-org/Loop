@@ -459,6 +459,9 @@ class LoopAppManager: NSObject {
         )
 
         loopDataManager.deliveryDelegate = deviceDataManager
+        loopDataManager.loopTrigger = { [weak deviceDataManager = deviceDataManager] in
+            await deviceDataManager?.checkPumpDataAndLoop()
+        }
         loopDataManager.insulinEffectNotifier = InsulinEffectNotifier(displayGlucosePreference: displayGlucosePreference)
 
         deviceDataManager.instantiateDeviceManagers()
@@ -1215,11 +1218,10 @@ extension LoopAppManager: SimulatedData {
                 try await self.dosingDecisionStore.generateSimulatedHistoricalDosingDecisionObjects()
                 try await self.deviceDataManager.deviceLog.generateSimulatedHistoricalDeviceLogEntries()
                 try await self.alertManager.alertStore.generateSimulatedHistoricalStoredAlerts()
+                completion(nil)
             } catch {
                 completion(error)
-                return
             }
-
         }
     }
 
