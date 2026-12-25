@@ -1769,8 +1769,9 @@ final class StatusTableViewController: LoopChartsTableViewController {
         }
     }
 
-    private func presentInsulinEffectDetail() {
-        let detailView = InsulinEffectDetailView(assessment: insulinEffectAssessment)
+    func presentInsulinEffectDetail() {
+        // Not the copy for the row, which is out of date when a notification opens the app.
+        let detailView = InsulinEffectDetailView(assessment: loopManager.insulinEffectAssessment)
             .environmentObject(deviceManager.displayGlucosePreference)
         let hostingController = DismissibleHostingController(content: detailView, isModalInPresentation: false, onDisappear: { [weak self] in
             self?.refreshContext.update(with: .status)

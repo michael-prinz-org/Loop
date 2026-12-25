@@ -282,6 +282,23 @@ extension NotificationManager {
         }
     }
     
+    /// The same for every insulin effect notification, so a newer one replaces the last. Tapping opens the insulin effect screen.
+    nonisolated static let insulinEffectIdentifier = "insulinEffect"
+
+    static func sendInsulinEffectNotification(title: String, body: String) {
+        let notification = UNMutableNotificationContent()
+        notification.title = title
+        notification.body = body
+        notification.sound = .default
+
+        let request = UNNotificationRequest(identifier: insulinEffectIdentifier, content: notification, trigger: nil)
+        UNUserNotificationCenter.current().add(request)
+    }
+
+    static func removeInsulinEffectNotification() {
+        UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [insulinEffectIdentifier])
+    }
+
     static func sendRequiredUpdateNotification(appName: String) {
         let notification = UNMutableNotificationContent()
         notification.title = String(format: NSLocalizedString("Required %1$@ App Update", comment: "The notification title for a required app update (1: app name)"), appName)

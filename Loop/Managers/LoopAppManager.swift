@@ -459,6 +459,7 @@ class LoopAppManager: NSObject {
         )
 
         loopDataManager.deliveryDelegate = deviceDataManager
+        loopDataManager.insulinEffectNotifier = InsulinEffectNotifier(displayGlucosePreference: displayGlucosePreference)
 
         deviceDataManager.instantiateDeviceManagers()
 
@@ -980,7 +981,8 @@ extension LoopAppManager: UNUserNotificationCenterDelegate {
              LoopNotificationCategory.remoteCarbs.rawValue,
              LoopNotificationCategory.remoteCarbsFailure.rawValue,
              LoopNotificationCategory.missedMeal.rawValue,
-             LoopNotificationCategory.requiredUpdate.rawValue:
+             LoopNotificationCategory.requiredUpdate.rawValue,
+             NotificationManager.insulinEffectIdentifier:
             completionHandler([.badge, .sound, .list, .banner])
         default:
             // For all others, banners are not to be displayed while in the foreground
@@ -1014,6 +1016,10 @@ extension LoopAppManager: UNUserNotificationCenterDelegate {
 
         case UNNotificationDefaultActionIdentifier:
             analyticsServicesManager.didOpenFromNotification()
+            if response.notification.request.identifier == NotificationManager.insulinEffectIdentifier {
+                statusTableViewController?.presentInsulinEffectDetail()
+                break
+            }
             guard response.notification.request.identifier == LoopNotificationCategory.missedMeal.rawValue else {
                 break
             }

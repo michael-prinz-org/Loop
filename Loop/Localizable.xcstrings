@@ -23283,6 +23283,126 @@
         }
       }
     },
+    "%1$@ with %2$@ of active insulin." : {
+      "comment" : "Values in the insulin effect notification (1: glucose and its rate of change, 2: insulin on board)",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ bei %2$@ aktivem Insulin."
+          }
+        }
+      }
+    },
+    "Check carbs and pod." : {
+      "comment" : "Advice in the insulin effect notification, first warning level",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "KH und Pod prüfen."
+          }
+        }
+      }
+    },
+    "Check the pod, measure ketones if needed." : {
+      "comment" : "Advice in the insulin effect notification, highest warning level",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pod prüfen, evtl. Ketone messen."
+          }
+        }
+      }
+    },
+    "From \"Watch\"" : {
+      "comment" : "Insulin effect notifications for both warning levels",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ab „Beobachten“"
+          }
+        }
+      }
+    },
+    "Glucose rises faster than expected" : {
+      "comment" : "Title of the insulin effect notification, first warning level",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Glukose steigt schneller als erwartet"
+          }
+        }
+      }
+    },
+    "Insulin seems not to work" : {
+      "comment" : "Title of the insulin effect notification, highest warning level",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Insulin scheint nicht zu wirken"
+          }
+        }
+      }
+    },
+    "Notify" : {
+      "comment" : "Picker for the insulin effect levels that send a notification",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Benachrichtigen"
+          }
+        }
+      }
+    },
+    "Only \"Attention\"" : {
+      "comment" : "Insulin effect notifications for the highest warning level only",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nur „Achtung“"
+          }
+        }
+      }
+    },
+    "Pause Between Notifications" : {
+      "comment" : "Picker for the least time between two insulin effect notifications",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pause zwischen Mitteilungen"
+          }
+        }
+      }
+    },
+    "While a warning lasts, the notification repeats after the pause. A rise from \"Watch\" to \"Attention\" notifies at once. The notification disappears when glucose behaves as expected again." : {
+      "comment" : "Footer of the insulin effect notification settings",
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Solange eine Warnung anhält, wiederholt sich die Mitteilung nach der Pause. Ein Anstieg von „Beobachten“ auf „Achtung“ meldet sich sofort. Verhält sich die Glukose wieder wie erwartet, verschwindet die Mitteilung."
+          }
+        }
+      }
+    },
     "Insulin Effect Monitor" : {
       "comment" : "Switch that turns the insulin effect monitor on",
       "extractionState" : "manual",

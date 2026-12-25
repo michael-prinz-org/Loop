@@ -62,6 +62,8 @@ final class LoopDataManager: ObservableObject {
     /// Display only: whether delivered insulin is lowering glucose as expected. Nothing reads it for dosing.
     private(set) var insulinEffectAssessment = InsulinEffectAssessment.unknown(at: .distantPast)
 
+    var insulinEffectNotifier: InsulinEffectNotifier?
+
     @Published private(set) var publishedMostRecentGlucoseDataDate: Date?
     @Published private(set) var publishedMostRecentPumpDataDate: Date?
     @Published private(set) var lastManualBolus: LastManualBolus?
@@ -554,6 +556,7 @@ final class LoopDataManager: ObservableObject {
         monitorInput.readings = InsulinEffectMonitorInput.readings(from: input.glucoseHistory, now: date)
         let assessment = InsulinEffectMonitor.assess(monitorInput, settings: UserDefaults.standard.insulinEffectMonitorSettings)
         insulinEffectAssessment = InsulinEffectMonitor.persisting(assessment, after: insulinEffectAssessment)
+        insulinEffectNotifier?.handle(insulinEffectAssessment)
     }
 
     func recommendManualBolus(

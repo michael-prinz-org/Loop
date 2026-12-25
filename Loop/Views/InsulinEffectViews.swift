@@ -46,6 +46,19 @@ extension InsulinEffectLevel {
     }
 }
 
+extension InsulinEffectNotificationSettings.Levels {
+    var title: String {
+        switch self {
+        case .off:
+            return NSLocalizedString("Off", comment: "Insulin effect status when the monitor is turned off")
+        case .attention:
+            return NSLocalizedString("Only \"Attention\"", comment: "Insulin effect notifications for the highest warning level only")
+        case .watchAndAttention:
+            return NSLocalizedString("From \"Watch\"", comment: "Insulin effect notifications for both warning levels")
+        }
+    }
+}
+
 struct InsulinEffectDetailView: View {
     @EnvironmentObject private var displayGlucosePreference: DisplayGlucosePreference
     @Environment(\.dismissAction) private var dismiss
@@ -138,6 +151,12 @@ final class InsulinEffectMonitorSettingsStore: ObservableObject {
             UserDefaults.standard.insulinEffectMonitorSettings = settings
         }
     }
+
+    @Published var notificationSettings = UserDefaults.standard.insulinEffectNotificationSettings {
+        didSet {
+            UserDefaults.standard.insulinEffectNotificationSettings = notificationSettings
+        }
+    }
 }
 
 struct InsulinEffectMonitorSettingsView: View {
@@ -149,6 +168,22 @@ struct InsulinEffectMonitorSettingsView: View {
             Section(footer: Text(NSLocalizedString("Shows on the main screen and on the watch (\"!\") when glucose rises although insulin should lower it, e.g. because of a leaking pod. Display only; dosing is not changed.", comment: "Footer of the insulin effect monitor switch"))) {
                 Toggle(NSLocalizedString("Insulin Effect Monitor", comment: "Switch that turns the insulin effect monitor on"), isOn: $store.settings.isEnabled)
             }
+
+            Section(header: Text(NSLocalizedString("Notifications", comment: "Header of the insulin effect notification settings")),
+                    footer: Text(NSLocalizedString("While a warning lasts, the notification repeats after the pause. A rise from \"Watch\" to \"Attention\" notifies at once. The notification disappears when glucose behaves as expected again.", comment: "Footer of the insulin effect notification settings"))) {
+                Picker(NSLocalizedString("Notify", comment: "Picker for the insulin effect levels that send a notification"), selection: $store.notificationSettings.levels) {
+                    ForEach(InsulinEffectNotificationSettings.Levels.allCases, id: \.self) { levels in
+                        Text(levels.title).tag(levels)
+                    }
+                }
+                Picker(NSLocalizedString("Pause Between Notifications", comment: "Picker for the least time between two insulin effect notifications"), selection: $store.notificationSettings.pause) {
+                    ForEach(InsulinEffectNotificationSettings.pauseOptions, id: \.self) { pause in
+                        Text(String(format: NSLocalizedString("%d min", comment: "Duration in minutes (1: number of minutes)"), Int(pause / 60))).tag(pause)
+                    }
+                }
+                .disabled(store.notificationSettings.levels == .off)
+            }
+            .disabled(!store.settings.isEnabled)
 
             Section(footer: Text(NSLocalizedString("Lower values warn earlier but more often. A level is shown once it holds for two loop cycles in a row. \"Watch\" appears when one check is exceeded, \"Attention\" when they confirm each other or glucose above 180 mg/dL fell by at most a third of what the insulin of the last hour should have done. With more than 5 g of active carbs, at most \"Watch\".", comment: "Footer of the insulin effect monitor thresholds"))) {
                 picker(NSLocalizedString("Sensor rise beyond carbs", comment: "Insulin effect threshold label"), \.riseRateThreshold, unit: .milligramsPerDeciliterPerMinute, options: stride(from: 0.5, through: 5, by: 0.25).map { $0 }) {

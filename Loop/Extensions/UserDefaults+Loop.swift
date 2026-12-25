@@ -21,6 +21,8 @@ extension UserDefaults {
         case removedTherapyProfiles = "com.loopkit.Loop.therapyProfiles"
         case removedActiveTherapyProfileID = "com.loopkit.Loop.activeTherapyProfileID"
         case insulinEffectMonitorSettings = "com.loopkit.Loop.insulinEffectMonitorSettings"
+        case insulinEffectNotificationSettings = "com.loopkit.Loop.insulinEffectNotificationSettings"
+        case lastInsulinEffectNotification = "com.loopkit.Loop.lastInsulinEffectNotification"
         case statusChartTimeWindow = "com.loopkit.Loop.statusChartTimeWindow"
         case automationHistory = "com.loopkit.Loop.automationHistory"
         case showsActivityPresets = "com.loopkit.Loop.showsActivityPresets"
@@ -178,6 +180,34 @@ extension UserDefaults {
             } catch {
                 assertionFailure("Unable to encode insulin effect monitor settings")
             }
+        }
+    }
+
+    var insulinEffectNotificationSettings: InsulinEffectNotificationSettings {
+        get {
+            guard let data = self.data(forKey: Key.insulinEffectNotificationSettings.rawValue) else {
+                return InsulinEffectNotificationSettings()
+            }
+            return (try? JSONDecoder().decode(InsulinEffectNotificationSettings.self, from: data)) ?? InsulinEffectNotificationSettings()
+        }
+        set {
+            do {
+                set(try JSONEncoder().encode(newValue), forKey: Key.insulinEffectNotificationSettings.rawValue)
+            } catch {
+                assertionFailure("Unable to encode insulin effect notification settings")
+            }
+        }
+    }
+
+    /// Kept over a restart, so the pause between notifications holds.
+    var lastInsulinEffectNotification: InsulinEffectNotifier.SentNotification? {
+        get {
+            data(forKey: Key.lastInsulinEffectNotification.rawValue).flatMap {
+                try? JSONDecoder().decode(InsulinEffectNotifier.SentNotification.self, from: $0)
+            }
+        }
+        set {
+            set(newValue.flatMap { try? JSONEncoder().encode($0) }, forKey: Key.lastInsulinEffectNotification.rawValue)
         }
     }
 
