@@ -3,13 +3,15 @@
 //  Loop
 //
 //  Autotune-style estimation of basal rates, insulin sensitivity and carb ratios, in U100 (the only insulin Loop supports).
-//  Skipped: carbs on board, overrides until 4 h after their end, suspends, lows and unannounced meals
+//  Skipped: carbs on board, overrides (but not Pre-Meal) until 4 h after their end, suspends, lows and unannounced meals
 //  (fast counteraction or a 30-minute rise). On a 20-minute smoothed glucose delta, intervals where extra
 //  insulin dominates form insulin sensitivity episodes (>= 30 min, >= 20 mg/dL insulin effect; one estimate
 //  each, weighted by that effect); the rest estimate basal, attributed 1-3 h back. At each daily update basal
 //  needs 3 data days per hour, is shrunk toward the therapy settings and smoothed with its neighbour hours; carb ratios
-//  are total carbs over total insulin of at least 3 meals around each hour. Every value moves at most 10 %
-//  a day within 0.7...1.3 x the therapy settings.
+//  compare the insulin at least 3 meals needed with what the therapy settings give for their carbs. Sensitivities and
+//  carb ratios are evaluated relative to the therapy settings of their hour, so hours with different settings can be
+//  combined: an hour with little data also uses its neighbours, up to 2 h away. Every value moves at
+//  most 10 % a day within 0.7...1.3 x the therapy settings.
 //  Calculated values reach Loop only when the user applies them to the therapy settings.
 //
 
@@ -266,6 +268,74 @@ struct TherapyOptimizerValues: Codable, Equatable {
     func exportHourly(minimumDataDays: Int) -> [Double] {
         (0..<24).map { effectiveHourly($0, minimumDataDays: minimumDataDays) }
     }
+
+    // MARK: Values to show
+
+    /// A calculated value and what it rests on.
+    enum Estimate: Equatable {
+        /// Enough days of data for this hour
+        case measured(Double)
+        /// Too little data for this hour; inferred from other hours, only for information
+        case derived(Double)
+        /// Too few days of data so far
+        case preliminary(Double)
+        case none
+
+        var value: Double? {
+            switch self {
+            case .measured(let value), .derived(let value), .preliminary(let value): return value
+            case .none: return nil
+            }
+        }
+
+        func map(_ transform: (Double) -> Double) -> Estimate {
+            switch self {
+            case .measured(let value): return .measured(transform(value))
+            case .derived(let value): return .derived(transform(value))
+            case .preliminary(let value): return .preliminary(transform(value))
+            case .none: return .none
+            }
+        }
+    }
+
+    private func isReliable(_ hour: Int) -> Bool {
+        dataDays[hour] >= TherapyOptimizerEngine.reliableHourDataDays
+    }
+
+    var allDayEstimate: Estimate {
+        if dataDaysAllDay >= TherapyOptimizerEngine.reliableHourDataDays {
+            return .measured(calculatedAllDay)
+        }
+        return dataDaysAllDay > 0 && calculatedAllDay != startAllDay ? .preliminary(calculatedAllDay) : .none
+    }
+
+    /// Hours with too little data show the profile's value with the all-day change.
+    func estimateFillingFromAllDay(_ hour: Int) -> Estimate {
+        if isReliable(hour) {
+            return .measured(calculated[hour])
+        }
+        if dataDaysAllDay >= TherapyOptimizerEngine.reliableHourDataDays {
+            return .derived(start[hour] * allDayFactor)
+        }
+        return dataDays[hour] > 0 && calculated[hour] != start[hour] ? .preliminary(calculated[hour]) : .none
+    }
+
+    /// Hours with too little data show the profile's value with the change interpolated between the nearest
+    /// hours with enough data; none unless there is one on both sides within `neighbourFillHours`.
+    func estimateFillingFromNeighbours(_ hour: Int) -> Estimate {
+        if isReliable(hour) {
+            return .measured(calculated[hour])
+        }
+        let distances = 1...TherapyOptimizerEngine.neighbourFillHours
+        guard let before = distances.first(where: { isReliable((hour - $0 + 24) % 24) }),
+              let after = distances.first(where: { isReliable((hour + $0) % 24) }) else {
+            return .none
+        }
+        let change = { (index: Int) -> Double in start[index] != 0 ? calculated[index] / start[index] : 1 }
+        let changeBefore = change((hour - before + 24) % 24)
+        let changeAfter = change((hour + after) % 24)
+        return .derived(start[hour] * (changeBefore + (changeAfter - changeBefore) * Double(before) / Double(before + after)))
+    }
 }
 
 struct TherapyOptimizerState: Codable, Equatable {
@@ -424,9 +494,11 @@ enum TherapyOptimizerEngine {
     static let basalMinimumMinutes = 15.0
     /// Days of data at which a basal estimate counts half; fewer days stay closer to the profile.
     static let basalShrinkageDays = 7.0
-    static let sensitivityMinimumHourly = 1
-    static let sensitivityMinimumAllDay = 1
     static let reliableHourDataDays = 3
+    /// An hour's sensitivity uses estimates up to this many hours away: the fewest that give enough days of data.
+    static let sensitivityBlockHours = 0...2
+    /// Farthest hour with enough data that a displayed basal estimate is interpolated from.
+    static let neighbourFillHours = 3
 
     static let hypoThreshold = 70.0
     static let hypoHold: TimeInterval = 60 * 60
@@ -449,8 +521,8 @@ enum TherapyOptimizerEngine {
     static let minimumMealInsulin = 0.3
     static let minimumMealCarbs = 15.0
     static let carbRatioMinimumMeals = 3
-    /// Meals starting within this many hours of an hour count for its carb ratio.
-    static let carbRatioBlockHours = 1
+    /// Meals starting within this many hours of an hour count for its carb ratio: the fewest that give enough data.
+    static let carbRatioBlockHours = 1...2
 
     /// Whether an override or its after-effect (4 h, insulin dosed with its settings) touches the range.
     static func isAffected(by overrides: [DateInterval], from start: Date, to end: Date) -> Bool {
@@ -618,60 +690,105 @@ enum TherapyOptimizerEngine {
             state.basal.calculated[hour] = step(state.basal.calculated[hour], toward: target, start: state.basal.start[hour])
         }
 
+        let sensitivityStart = state.sensitivity.start
         for hour in 0..<24 {
-            let sensitivity = estimateSamples(window.map { $0.sensitivity[hour] }, minimumCount: sensitivityMinimumHourly)
-            state.sensitivity.dataDays[hour] = sensitivity.count
-            if let target = TherapyOptimizerMath.weightedMedian(sensitivity) {
-                state.sensitivity.calculated[hour] = step(state.sensitivity.calculated[hour], toward: target, start: state.sensitivity.start[hour])
+            let samples: [(value: Double, weight: Double)] = narrowestBlock(around: hour, radii: sensitivityBlockHours, isReliable: { $0.count >= reliableHourDataDays }) { hours in
+                window.compactMap { sensitivityChange(of: $0, hours: hours, start: sensitivityStart) }
+            }
+            state.sensitivity.dataDays[hour] = samples.count
+            if let change = TherapyOptimizerMath.weightedMedian(samples) {
+                state.sensitivity.calculated[hour] = step(state.sensitivity.calculated[hour], toward: sensitivityStart[hour] * change, start: sensitivityStart[hour])
             }
         }
 
-        let sensitivityAllDay = estimateSamples(window.map { $0.sensitivityAllDay }, minimumCount: sensitivityMinimumAllDay)
+        let startAllDay = state.sensitivity.startAllDay
+        let sensitivityAllDay = window.compactMap { summary -> (value: Double, weight: Double)? in
+            if let change = sensitivityChange(of: summary, hours: Array(0..<24), start: sensitivityStart) {
+                return change
+            }
+            // Days without hourly estimates.
+            guard startAllDay > 0, let median = summary.sensitivityAllDay.median else { return nil }
+            return (value: median / startAllDay, weight: summary.sensitivityAllDay.weight)
+        }
         state.sensitivity.dataDaysAllDay = sensitivityAllDay.count
-        if let target = TherapyOptimizerMath.weightedMedian(sensitivityAllDay) {
-            state.sensitivity.calculatedAllDay = step(state.sensitivity.calculatedAllDay, toward: target, start: state.sensitivity.startAllDay)
+        if let change = TherapyOptimizerMath.weightedMedian(sensitivityAllDay) {
+            state.sensitivity.calculatedAllDay = step(state.sensitivity.calculatedAllDay, toward: startAllDay * change, start: startAllDay)
         }
 
         // Meals still running at `day` count from the next update on, as in live processing.
-        let meals: [(meal: TherapyOptimizerMeal, insulin: Double)] = window.flatMap { $0.meals ?? [] }
+        let carbRatioStart = state.carbRatio.start
+        let meals: [EvaluatedMeal] = window.flatMap { $0.meals ?? [] }
             .filter { $0.end <= day }
-            .compactMap { meal in mealInsulin(meal, state: state, calendar: calendar).map { (meal: meal, insulin: $0) } }
-        let evaluateCarbRatio = { (block: [(meal: TherapyOptimizerMeal, insulin: Double)]) -> (target: Double?, dataDays: Int) in
-            let dataDays = Set(block.map { TherapyOptimizerMath.dayKey(calendar.startOfDay(for: $0.meal.start), calendar: calendar) }).count
-            guard block.count >= carbRatioMinimumMeals else { return (nil, dataDays) }
-            return (block.reduce(0) { $0 + $1.meal.carbs } / block.reduce(0) { $0 + $1.insulin }, dataDays)
-        }
+            .compactMap { meal -> EvaluatedMeal? in
+                let hour = calendar.component(.hour, from: meal.start)
+                guard carbRatioStart[hour] > 0, let insulin = mealInsulin(meal, state: state, calendar: calendar) else { return nil }
+                return EvaluatedMeal(
+                    hour: hour,
+                    dayKey: TherapyOptimizerMath.dayKey(calendar.startOfDay(for: meal.start), calendar: calendar),
+                    insulin: insulin,
+                    profileInsulin: meal.carbs / carbRatioStart[hour]
+                )
+            }
         for hour in 0..<24 {
-            let block = meals.filter {
-                let distance = abs(calendar.component(.hour, from: $0.meal.start) - hour)
-                return min(distance, 24 - distance) <= carbRatioBlockHours
+            let carbRatio: (change: Double?, dataDays: Int) = narrowestBlock(around: hour, radii: carbRatioBlockHours, isReliable: { $0.change != nil && $0.dataDays >= reliableHourDataDays }) { hours in
+                carbRatioChange(from: meals.filter { hours.contains($0.hour) })
             }
-            let carbRatio = evaluateCarbRatio(block)
             state.carbRatio.dataDays[hour] = carbRatio.dataDays
-            if let target = carbRatio.target {
-                state.carbRatio.calculated[hour] = step(state.carbRatio.calculated[hour], toward: target, start: state.carbRatio.start[hour])
+            if let change = carbRatio.change {
+                state.carbRatio.calculated[hour] = step(state.carbRatio.calculated[hour], toward: carbRatioStart[hour] * change, start: carbRatioStart[hour])
             }
         }
-        let carbRatioAllDay = evaluateCarbRatio(meals)
+        let carbRatioAllDay = carbRatioChange(from: meals)
         state.carbRatio.dataDaysAllDay = carbRatioAllDay.dataDays
-        if let target = carbRatioAllDay.target {
-            state.carbRatio.calculatedAllDay = step(state.carbRatio.calculatedAllDay, toward: target, start: state.carbRatio.startAllDay)
+        if let change = carbRatioAllDay.change {
+            state.carbRatio.calculatedAllDay = step(state.carbRatio.calculatedAllDay, toward: state.carbRatio.startAllDay * change, start: state.carbRatio.startAllDay)
         }
 
         state.lastDailyUpdate = day
+    }
+
+    private struct EvaluatedMeal {
+        let hour: Int
+        let dayKey: String
+        /// Insulin the meal needed, U
+        let insulin: Double
+        /// Insulin the therapy settings give for its carbs, U
+        let profileInsulin: Double
+    }
+
+    /// Carb ratio the meals needed relative to the therapy settings; above 1 when they needed less insulin.
+    private static func carbRatioChange(from meals: [EvaluatedMeal]) -> (change: Double?, dataDays: Int) {
+        let dataDays = Set(meals.map { $0.dayKey }).count
+        guard meals.count >= carbRatioMinimumMeals else { return (nil, dataDays) }
+        return (meals.reduce(0) { $0 + $1.profileInsulin } / meals.reduce(0) { $0 + $1.insulin }, dataDays)
+    }
+
+    /// The day's sensitivity in these hours relative to the therapy settings of the same hours.
+    private static func sensitivityChange(of summary: TherapyOptimizerDaySummary, hours: [Int], start: [Double]) -> (value: Double, weight: Double)? {
+        let changes = hours.compactMap { hour -> (value: Double, weight: Double)? in
+            guard start[hour] > 0, let median = summary.sensitivity[hour].median else { return nil }
+            return (value: median / start[hour], weight: summary.sensitivity[hour].weight)
+        }
+        guard let median = TherapyOptimizerMath.weightedMedian(changes) else { return nil }
+        return (value: median, weight: changes.reduce(0) { $0 + $1.weight })
+    }
+
+    /// Evaluates the hours around `hour`, widening until the result is reliable; the widest block when none is.
+    private static func narrowestBlock<T>(around hour: Int, radii: ClosedRange<Int>, isReliable: (T) -> Bool, evaluate: ([Int]) -> T) -> T {
+        let hours = { (radius: Int) -> [Int] in (-radius...radius).map { (hour + $0 + 24) % 24 } }
+        var result = evaluate(hours(radii.lowerBound))
+        var radius = radii.lowerBound
+        while radius < radii.upperBound, !isReliable(result) {
+            radius += 1
+            result = evaluate(hours(radius))
+        }
+        return result
     }
 
     private static func rateSamples(_ sums: [TherapyOptimizerRateSum]) -> [(value: Double, weight: Double)] {
         sums.compactMap { (sum: TherapyOptimizerRateSum) -> (value: Double, weight: Double)? in
             guard sum.minutes >= basalMinimumMinutes, let mean = sum.mean else { return nil }
             return (value: mean, weight: sum.minutes)
-        }
-    }
-
-    private static func estimateSamples(_ estimates: [TherapyOptimizerEstimates], minimumCount: Int) -> [(value: Double, weight: Double)] {
-        estimates.compactMap { (estimate: TherapyOptimizerEstimates) -> (value: Double, weight: Double)? in
-            guard estimate.count >= minimumCount, let median = estimate.median else { return nil }
-            return (value: median, weight: estimate.weight)
         }
     }
 

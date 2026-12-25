@@ -26,7 +26,7 @@ struct CalculatedProfileView: View {
 
     var body: some View {
         List {
-            Section(footer: Text(NSLocalizedString("Calculated from periods without carbs, overrides (and 4 hours after), lows or unannounced meals and compared with the therapy settings, which are followed automatically when they change. The values change dosing only when you tap a value with at least 3 days of data to apply it to the therapy settings.", comment: "Footer explaining the calculated therapy profile"))) {
+            Section(footer: Text(NSLocalizedString("Calculated from periods without carbs, overrides other than Pre-Meal (and 4 hours after), lows or unannounced meals and compared with the therapy settings, which are followed automatically when they change. The values change dosing only when you tap a value with at least 3 days of data to apply it to the therapy settings.", comment: "Footer explaining the calculated therapy profile"))) {
                 Toggle(NSLocalizedString("Calculate Profile", comment: "Toggle that enables the therapy optimizer"), isOn: Binding(
                     get: { optimizer.state != nil },
                     set: { enabled in
@@ -297,13 +297,19 @@ struct CalculatedValuesSections: View {
     }
 
     private var basalSection: some View {
-        Section(header: header(NSLocalizedString("Basal Rates (U/hr)", comment: "Header of the calculated basal rates table"))) {
+        let estimates = (0..<24).map { state.basal.estimateFillingFromNeighbours($0) }
+        // Hours without a value count with the therapy settings' rate.
+        let total = (0..<24).reduce(0.0) { $0 + (estimates[$1].value ?? reference.basal[$1]) }
+        return Section(
+            header: header(NSLocalizedString("Basal Rates (U/hr)", comment: "Header of the calculated basal rates table")),
+            footer: Text(NSLocalizedString("≈ is estimated from the neighbouring hours and can't be applied. – means too little data, usually because carbs are still being absorbed at this time on most days.", comment: "Footer explaining estimated and missing calculated basal rates"))
+        ) {
             ForEach(0..<24, id: \.self) { hour in
-                valuesRow(hourLabel(hour), start: reference.basal[hour], calculated: state.basal.calculated[hour], dataDays: state.basal.dataDays[hour], format: "%.2f") {
-                    offerApply(.basal, hour: hour, calculated: state.basal.calculated[hour], dataDays: state.basal.dataDays[hour])
+                valuesRow(hourLabel(hour), start: reference.basal[hour], estimate: estimates[hour], dataDays: state.basal.dataDays[hour], format: "%.2f") {
+                    offerApply(.basal, hour: hour, estimate: estimates[hour], dataDays: state.basal.dataDays[hour])
                 }
             }
-            valuesRow(NSLocalizedString("Total U/day", comment: "Row label for the total daily basal insulin"), start: reference.basal.reduce(0, +), calculated: state.basal.calculated.reduce(0, +), dataDays: nil, format: "%.2f")
+            valuesRow(NSLocalizedString("Total U/day", comment: "Row label for the total daily basal insulin"), start: reference.basal.reduce(0, +), estimate: .measured(total), dataDays: nil, format: "%.2f")
         }
     }
 
@@ -311,13 +317,14 @@ struct CalculatedValuesSections: View {
         let unit = state.sensitivityUnit.localizedShortUnitString
         let format = state.sensitivityUnit == .milligramsPerDeciliter ? "%.0f" : "%.1f"
         let referenceAllDay = Self.mean(reference.sensitivity)
-        return Section(header: header(String(format: NSLocalizedString("Insulin Sensitivities (%@/U)", comment: "Header of the calculated insulin sensitivities table (1: glucose unit)"), unit))) {
-            valuesRow(allDayLabel, start: state.displaySensitivity(referenceAllDay), calculated: state.displaySensitivity(state.sensitivity.calculatedAllDay), dataDays: state.sensitivity.dataDaysAllDay, format: format) {
+        return Section(header: header(String(format: NSLocalizedString("Insulin Sensitivities (%@/U)", comment: "Header of the calculated insulin sensitivities table (1: glucose unit)"), unit)), footer: derivedValuesFooter) {
+            valuesRow(allDayLabel, start: state.displaySensitivity(referenceAllDay), estimate: state.sensitivity.allDayEstimate.map(state.displaySensitivity), dataDays: state.sensitivity.dataDaysAllDay, format: format) {
                 offerScale(.sensitivity, calculatedAllDay: state.sensitivity.calculatedAllDay, referenceAllDay: referenceAllDay, dataDays: state.sensitivity.dataDaysAllDay)
             }
             ForEach(0..<24, id: \.self) { hour in
-                valuesRow(hourLabel(hour), start: state.displaySensitivity(reference.sensitivity[hour]), calculated: state.displaySensitivity(state.sensitivity.calculated[hour]), dataDays: state.sensitivity.dataDays[hour], format: format) {
-                    offerApply(.sensitivity, hour: hour, calculated: state.sensitivity.calculated[hour], dataDays: state.sensitivity.dataDays[hour])
+                let estimate = state.sensitivity.estimateFillingFromAllDay(hour)
+                valuesRow(hourLabel(hour), start: state.displaySensitivity(reference.sensitivity[hour]), estimate: estimate.map(state.displaySensitivity), dataDays: state.sensitivity.dataDays[hour], format: format) {
+                    offerApply(.sensitivity, hour: hour, estimate: estimate, dataDays: state.sensitivity.dataDays[hour])
                 }
             }
         }
@@ -325,16 +332,21 @@ struct CalculatedValuesSections: View {
 
     private var carbRatioSection: some View {
         let referenceAllDay = Self.mean(reference.carbRatio)
-        return Section(header: header(NSLocalizedString("Carb Ratios (g/U)", comment: "Header of the calculated carb ratios table"))) {
-            valuesRow(allDayLabel, start: referenceAllDay, calculated: state.carbRatio.calculatedAllDay, dataDays: state.carbRatio.dataDaysAllDay, format: "%.1f") {
+        return Section(header: header(NSLocalizedString("Carb Ratios (g/U)", comment: "Header of the calculated carb ratios table")), footer: derivedValuesFooter) {
+            valuesRow(allDayLabel, start: referenceAllDay, estimate: state.carbRatio.allDayEstimate, dataDays: state.carbRatio.dataDaysAllDay, format: "%.1f") {
                 offerScale(.carbRatio, calculatedAllDay: state.carbRatio.calculatedAllDay, referenceAllDay: referenceAllDay, dataDays: state.carbRatio.dataDaysAllDay)
             }
             ForEach(0..<24, id: \.self) { hour in
-                valuesRow(hourLabel(hour), start: reference.carbRatio[hour], calculated: state.carbRatio.calculated[hour], dataDays: state.carbRatio.dataDays[hour], format: "%.1f") {
-                    offerApply(.carbRatio, hour: hour, calculated: state.carbRatio.calculated[hour], dataDays: state.carbRatio.dataDays[hour])
+                let estimate = state.carbRatio.estimateFillingFromAllDay(hour)
+                valuesRow(hourLabel(hour), start: reference.carbRatio[hour], estimate: estimate, dataDays: state.carbRatio.dataDays[hour], format: "%.1f") {
+                    offerApply(.carbRatio, hour: hour, estimate: estimate, dataDays: state.carbRatio.dataDays[hour])
                 }
             }
         }
+    }
+
+    private var derivedValuesFooter: Text {
+        Text(NSLocalizedString("≈ is the therapy setting with the all-day change. Hours with little data also use the hours next to them. – means too little data.", comment: "Footer explaining derived and missing calculated sensitivities and carb ratios"))
     }
 
     private static func mean(_ values: [Double]) -> Double {
@@ -357,18 +369,26 @@ struct CalculatedValuesSections: View {
         String(format: "%02d:00", hour)
     }
 
-    private func valuesRow(_ title: String, start: Double, calculated: Double, dataDays: Int?, format: String, onTap: (() -> Void)? = nil) -> some View {
-        let change = start != 0 ? (calculated / start - 1) * 100 : 0
+    private func valuesRow(_ title: String, start: Double, estimate: TherapyOptimizerValues.Estimate, dataDays: Int?, format: String, onTap: (() -> Void)? = nil) -> some View {
+        let isMeasured: Bool
+        let prefix: String
+        switch estimate {
+        case .measured: (isMeasured, prefix) = (true, "")
+        case .derived: (isMeasured, prefix) = (false, "≈ ")
+        case .preliminary, .none: (isMeasured, prefix) = (false, "")
+        }
+        let valueText = estimate.value.map { prefix + String(format: format, locale: .current, $0) } ?? "–"
+        let changeText = estimate.value.map { String(format: "%+.0f%%", start != 0 ? ($0 / start - 1) * 100 : 0) } ?? ""
         let row = HStack {
             Text(title)
                 .frame(width: 64, alignment: .leading)
             Spacer()
             Text(String(format: format, locale: .current, start))
                 .foregroundColor(.secondary)
-            Text(String(format: format, locale: .current, calculated))
+            Text(valueText)
                 .bold()
                 .frame(minWidth: 48, alignment: .trailing)
-            Text(String(format: "%+.0f%%", change))
+            Text(changeText)
                 .foregroundColor(.secondary)
                 .frame(minWidth: 44, alignment: .trailing)
             Text(dataDays.map { "\($0)" } ?? "")
@@ -376,14 +396,20 @@ struct CalculatedValuesSections: View {
                 .frame(minWidth: 24, alignment: .trailing)
         }
         .font(.footnote.monospacedDigit())
-        .opacity((dataDays ?? TherapyOptimizerEngine.reliableHourDataDays) >= TherapyOptimizerEngine.reliableHourDataDays ? 1 : 0.5)
+        .opacity(isMeasured ? 1 : 0.5)
         .contentShape(Rectangle())
         return row.onTapGesture { onTap?() }
     }
 
     /// Asks before writing the calculated value, converted to the therapy settings' units.
-    private func offerApply(_ kind: CalculatedValueChange.Kind, hour: Int, calculated: Double, dataDays: Int) {
-        guard hasEnoughData(dataDays) else { return }
+    private func offerApply(_ kind: CalculatedValueChange.Kind, hour: Int, estimate: TherapyOptimizerValues.Estimate, dataDays: Int) {
+        if case .derived = estimate {
+            message = kind == .basal
+                ? NSLocalizedString("This value is only estimated from the neighbouring hours and can't be applied.", comment: "Message when a basal rate interpolated from neighbouring hours is tapped")
+                : NSLocalizedString("This value is only derived from the all-day change. Use the All day row to apply it.", comment: "Message when an hourly value derived from the all-day change is tapped")
+            return
+        }
+        guard hasEnoughData(dataDays), case .measured(let calculated) = estimate else { return }
         let value: Double
         let items: [RepeatingScheduleValue<Double>]
         let valueText: String

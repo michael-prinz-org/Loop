@@ -30,6 +30,10 @@ struct TherapyOptimizerChunkData {
     let carbsOnBoard: [LoopKit.CarbValue]
     /// Carb entries that start in the range.
     let carbEntries: [StoredCarbEntry]
+    /// The insulin sensitivities the insulin effects were calculated with.
+    let sensitivities: [LoopKit.AbsoluteScheduleValue<LoopQuantity>]
+    /// All overrides touching the range or the doses before it, deleted ones included.
+    let overrides: [TemporaryScheduleOverride]
 }
 
 @MainActor
@@ -79,7 +83,8 @@ extension LoopDataManager: TherapyOptimizerDataSource {
         // Doses are stamped with the same basal the insulin effects are net of.
         let basalHistoryWithOverrides = overrides.applyBasal(over: basal)
         let basalWithOverrides = basalHistoryWithOverrides.algorithmSchedule()
-        let sensitivityWithOverrides = overrides.applySensitivity(over: sensitivity).algorithmMgdlSchedule()
+        let sensitivityHistoryWithOverrides = overrides.applySensitivity(over: sensitivity)
+        let sensitivityWithOverrides = sensitivityHistoryWithOverrides.algorithmMgdlSchedule()
         let carbRatioWithOverrides = overrides.applyCarbRatio(over: carbRatio).algorithmSchedule()
 
         // Sorted as annotated() can emit segments out of order for overlapping doses (see getHistoricalChartsData).
@@ -109,7 +114,9 @@ extension LoopDataManager: TherapyOptimizerDataSource {
             doses: doses.withScheduledBasalRates(from: basalHistoryWithOverrides),
             netInsulinOnBoard: netInsulinOnBoard.map(\.loopKit),
             carbsOnBoard: carbsOnBoard.map(\.loopKit),
-            carbEntries: carbEntries.filter { $0.startDate >= start }
+            carbEntries: carbEntries.filter { $0.startDate >= start },
+            sensitivities: sensitivityHistoryWithOverrides,
+            overrides: overrides
         )
     }
 }

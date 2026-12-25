@@ -33,7 +33,10 @@ final class TherapyOptimizer: ObservableObject {
     /// Data younger than this is not processed yet: meals and late CGM backfill need time to settle.
     private static let processingDelay: TimeInterval = 3 * 3600
     private static let processingInterval: TimeInterval = 3600
-    private static let lookback: TimeInterval = 8 * 3600
+    /// Covers a meal that is still waiting to settle, with its start glucose.
+    private static let lookback: TimeInterval = mealMaximumDuration + 3600
+    /// Data read past the end of a chunk: the CGM interval that starts in the chunk ends after it.
+    private static let endMargin: TimeInterval = 15 * 60
     /// Raw history Loop keeps locally is 7 days; start a little later so insulin effects are complete.
     private static let backfillDays = 6
 
@@ -86,7 +89,7 @@ final class TherapyOptimizer: ObservableObject {
     func loopDidComplete(overrides: [TemporaryScheduleOverride]) {
         queue.async {
             guard var state = self.workingState else { return }
-            self.record(overrides, in: &state)
+            Self.record(overrides, in: &state.overrideIntervals, now: Date())
             self.workingState = state
 
             let now = Date()
@@ -287,22 +290,38 @@ final class TherapyOptimizer: ObservableObject {
         log.default("Daily update applied (window %d days)", state.windowDays)
     }
 
-    private func record(_ overrides: [TemporaryScheduleOverride], in state: inout TherapyOptimizerState) {
-        let now = Date()
-        for override in overrides where override.actualEnd != .deleted {
+    /// Whether data during and after the override can't tell the therapy settings. Pre-Meal only changes the target
+    /// range: the insulin it leads to is accounted for like any other.
+    static func excludesData(_ override: TemporaryScheduleOverride) -> Bool {
+        override.actualEnd != .deleted
+            && !(override.context == .preMeal && override.settings.effectiveInsulinNeedsScaleFactor == 1)
+    }
+
+    static func record(_ overrides: [TemporaryScheduleOverride], in intervals: inout [DateInterval], now: Date) {
+        for override in overrides {
+            guard excludesData(override) else {
+                // Recorded by an earlier version, or deleted since.
+                intervals.removeAll { $0.start == override.startDate }
+                continue
+            }
             let interval = DateInterval(start: override.startDate, end: max(override.startDate, min(override.actualEndDate, now)))
-            if let index = state.overrideIntervals.firstIndex(where: { $0.start == interval.start }) {
-                state.overrideIntervals[index] = interval
+            if let index = intervals.firstIndex(where: { $0.start == interval.start }) {
+                intervals[index] = interval
             } else {
-                state.overrideIntervals.append(interval)
+                intervals.append(interval)
             }
         }
+    }
+
+    /// The value in effect at the date, mg/dL/U.
+    static func sensitivity(at date: Date, in history: [AbsoluteScheduleValue<LoopQuantity>]) -> Double? {
+        history.last { $0.startDate <= date }?.value.doubleValue(for: .milligramsPerDeciliter)
     }
 
     private func processChunk(from start: Date, to end: Date, state: inout TherapyOptimizerState) -> Bool {
         let lookbackStart = start.addingTimeInterval(-Self.lookback)
         let fetched = withDataSource { dataSource -> (TherapyOptimizerSchedules?, TherapyOptimizerChunkData) in
-            (dataSource.therapyOptimizerSchedules(), try await dataSource.therapyOptimizerData(start: lookbackStart, end: end))
+            (dataSource.therapyOptimizerSchedules(), try await dataSource.therapyOptimizerData(start: lookbackStart, end: end.addingTimeInterval(Self.endMargin)))
         }
         let schedules: TherapyOptimizerSchedules
         let data: TherapyOptimizerChunkData
@@ -322,7 +341,10 @@ final class TherapyOptimizer: ObservableObject {
         let samples = data.glucose
         let doses = data.doses
 
+        // Also from the history itself: right after enabling, nothing has been recorded yet.
+        Self.record(data.overrides, in: &state.overrideIntervals, now: Date())
         let overrides = state.overrideIntervals
+        let ignoredOverrideStarts = Set(data.overrides.filter { !Self.excludesData($0) }.map { $0.startDate })
         // Insulin effects are net of the basal each dose was annotated with, which can differ from today's schedule
         // after a therapy settings change; the current schedule only fills gaps.
         let basalSegments = doses.compactMap { dose -> TherapyOptimizerBasalSegment? in
@@ -355,7 +377,9 @@ final class TherapyOptimizer: ObservableObject {
                 counteraction: velocity.quantity.doubleValue(for: .milligramsPerDeciliterPerMinute),
                 insulinVelocity: (effectEnd - effectStart) / minutes,
                 carbsOnBoard: data.carbsOnBoard.last(where: { $0.startDate <= velocity.startDate })?.quantity.doubleValue(for: .gram) ?? 0,
-                sensitivity: LoopQuantity(unit: sensitivitySchedule.unit, doubleValue: sensitivitySchedule.value(at: velocity.startDate)).doubleValue(for: mgdl),
+                // What the insulin effect was calculated with, which can differ from today's schedule.
+                sensitivity: Self.sensitivity(at: velocity.startDate, in: data.sensitivities)
+                    ?? LoopQuantity(unit: sensitivitySchedule.unit, doubleValue: sensitivitySchedule.value(at: velocity.startDate)).doubleValue(for: mgdl),
                 isSuspended: doses.contains { $0.type == .suspend && $0.startDate < velocity.endDate && $0.endDate > velocity.startDate },
                 isOverrideActive: overrides.contains { $0.start < velocity.endDate && $0.end > velocity.startDate }
             )
@@ -389,7 +413,7 @@ final class TherapyOptimizer: ObservableObject {
         source.doses = doses.filter { range.contains($0.startDate) }
         source.carbEntries = data.carbEntries.filter { range.contains($0.startDate) }
         source.overrides = overrides
-        storeDays(range, intervals: intervals, meals: meals, basalSegments: basalSegments, source: source, calendar: state.calendar)
+        storeDays(range, intervals: intervals, meals: meals, basalSegments: basalSegments, source: source, ignoredOverrideStarts: ignoredOverrideStarts, calendar: state.calendar)
 
         log.default("Processed %{public}@ – %{public}@: %d intervals, %d meals", String(describing: start), String(describing: end), intervals.count, meals.count)
         return true
@@ -404,7 +428,9 @@ final class TherapyOptimizer: ObservableObject {
     static let mealEndMaximumInsulinOnBoard = 1.0
 
     /// Groups carb entries into meal windows of at least 3 h that end once carbs are absorbed, glucose is stable and
-    /// little insulin is left; meals that don't settle within 10 h are skipped. `cutoff` is where the next call resumes.
+    /// little insulin is left; meals that don't settle within 10 h are skipped, and so are meals that start while carbs
+    /// of skipped entries are still absorbing: their insulin would count without their carbs.
+    /// `cutoff` is where the next call resumes.
     static func buildMeals(
         entries: [(start: Date, grams: Double)],
         end: Date,
@@ -425,6 +451,10 @@ final class TherapyOptimizer: ObservableObject {
         // Strictly before the date, so a bolus at that date is counted once, as delivered.
         let insulinOnBoard = { (date: Date) -> Double in
             netInsulinOnBoard.last { $0.date < date }?.units ?? 0
+        }
+        // Loop counts an entry's carbs from 5 minutes before its start.
+        let carbsOnBoardBefore = { (mealStart: Date) -> Double in
+            carbsOnBoard.last { $0.date < mealStart.addingTimeInterval(-5 * 60) }?.grams ?? 0
         }
         let isSettled = { (date: Date) -> Bool in
             let carbs = (carbsOnBoard.last?.date ?? .distantPast) < date ? 0 : (carbsOnBoard.last { $0.date <= date }?.grams ?? 0)
@@ -458,6 +488,7 @@ final class TherapyOptimizer: ObservableObject {
 
             let grouped = entries[index...].prefix(while: { $0.start < mealEnd })
             index += grouped.count
+            guard carbsOnBoardBefore(mealStart) <= mealEndMaximumCarbs else { continue }
             guard let glucoseStart = averageGlucose(mealStart), let glucoseEnd = averageGlucose(mealEnd) else {
                 continue
             }
@@ -597,7 +628,7 @@ final class TherapyOptimizer: ObservableObject {
     }
 
     /// Records inside `range` are replaced, so reprocessing a range never duplicates and drops records deleted in Loop.
-    private func storeDays(_ range: Range<Date>, intervals: [TherapyOptimizerInterval], meals: [TherapyOptimizerMeal], basalSegments: [TherapyOptimizerBasalSegment], source chunk: TherapyOptimizerSourceDay, calendar: Calendar) {
+    private func storeDays(_ range: Range<Date>, intervals: [TherapyOptimizerInterval], meals: [TherapyOptimizerMeal], basalSegments: [TherapyOptimizerBasalSegment], source chunk: TherapyOptimizerSourceDay, ignoredOverrideStarts: Set<Date>, calendar: Calendar) {
         var chunkDays: [Date] = []
         var day = calendar.startOfDay(for: range.lowerBound)
         while day < range.upperBound, let next = calendar.date(byAdding: .day, value: 1, to: day) {
@@ -625,7 +656,9 @@ final class TherapyOptimizer: ObservableObject {
                     raw.intervals = Self.replacing(raw.intervals, in: range, with: intervals.filter { belongs($0.start) }, date: \.start)
                     raw.meals = raw.meals.filter { !range.contains($0.start) }
                     let overrides = (raw.overrides ?? []) + chunk.overrides.filter { TherapyOptimizerEngine.isAffected(by: [$0], from: day, to: dayEnd) }
-                    raw.overrides = Dictionary(overrides.map { ($0.start, $0) }, uniquingKeysWith: { $1 }).values.sorted { $0.start < $1.start }
+                    raw.overrides = Dictionary(overrides.map { ($0.start, $0) }, uniquingKeysWith: { $1 }).values
+                        .filter { !ignoredOverrideStarts.contains($0.start) }
+                        .sorted { $0.start < $1.start }
                 }
                 let mealStarts = Set(meals.map { $0.start })
                 raw.meals = (raw.meals.filter { !mealStarts.contains($0.start) } + meals.filter { belongs($0.start) }).sorted { $0.start < $1.start }

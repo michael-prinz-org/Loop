@@ -23,6 +23,26 @@
         }
       }
     },
+    "≈ is estimated from the neighbouring hours and can't be applied. – means too little data, usually because carbs are still being absorbed at this time on most days." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "≈ ist aus den Nachbarstunden geschätzt und kann nicht übernommen werden. – heißt zu wenig Daten, meist weil um diese Zeit an den meisten Tagen noch Kohlenhydrate aufgenommen werden."
+          }
+        }
+      }
+    },
+    "≈ is the therapy setting with the all-day change. Hours with little data also use the hours next to them. – means too little data." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "≈ ist die Therapieeinstellung mit der ganztägigen Änderung. Stunden mit wenig Daten nutzen auch die Stunden daneben. – heißt zu wenig Daten."
+          }
+        }
+      }
+    },
     "All day" : {
       "localizations" : {
         "de" : {
@@ -113,12 +133,12 @@
         }
       }
     },
-    "Calculated from periods without carbs, overrides (and 4 hours after), lows or unannounced meals and compared with the therapy settings, which are followed automatically when they change. The values change dosing only when you tap a value with at least 3 days of data to apply it to the therapy settings." : {
+    "Calculated from periods without carbs, overrides other than Pre-Meal (and 4 hours after), lows or unannounced meals and compared with the therapy settings, which are followed automatically when they change. The values change dosing only when you tap a value with at least 3 days of data to apply it to the therapy settings." : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Berechnet aus Zeiträumen ohne Kohlenhydrate, Overrides (und 4 Stunden danach), Unterzuckerungen oder nicht eingegebene Mahlzeiten und mit den Therapieeinstellungen verglichen, denen die Berechnung automatisch folgt, wenn sie sich ändern. Die Werte ändern die Dosierung erst, wenn du einen Wert mit mindestens 3 Tagen Daten antippst und in die Therapieeinstellungen übernimmst."
+            "value" : "Berechnet aus Zeiträumen ohne Kohlenhydrate, Overrides außer „Vor dem Essen“ (und 4 Stunden danach), Unterzuckerungen oder nicht eingegebene Mahlzeiten und mit den Therapieeinstellungen verglichen, denen die Berechnung automatisch folgt, wenn sie sich ändern. Die Werte ändern die Dosierung erst, wenn du einen Wert mit mindestens 3 Tagen Daten antippst und in die Therapieeinstellungen übernimmst."
           }
         }
       }
@@ -329,6 +349,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Dieser Wert beruht auf %1$d Tagen mit Daten; mindestens %2$d sind nötig, um ihn zu übernehmen."
+          }
+        }
+      }
+    },
+    "This value is only derived from the all-day change. Use the All day row to apply it." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dieser Wert ist nur aus der ganztägigen Änderung abgeleitet. Zum Übernehmen die Zeile „Ganztägig“ verwenden."
+          }
+        }
+      }
+    },
+    "This value is only estimated from the neighbouring hours and can't be applied." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dieser Wert ist nur aus den Nachbarstunden geschätzt und kann nicht übernommen werden."
           }
         }
       }

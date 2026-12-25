@@ -378,13 +378,13 @@ final class TherapyOptimizerTests: XCTestCase {
 
     // MARK: - Meal windows
 
-    /// Readings every 5 minutes from 1 h before `start`; carbs on board 20 g until `carbsUntil`.
-    private func buildMeals(start: Date, entries: [(start: Date, grams: Double)], end: Date, carbsUntil: TimeInterval, glucose: (TimeInterval) -> Double = { _ in 120 }, insulinOnBoard: (TimeInterval) -> Double = { _ in 0 }, doses: [DoseEntry] = []) -> (meals: [TherapyOptimizerMeal], cutoff: Date) {
+    /// Readings every 5 minutes from 1 h before `start`; carbs on board 20 g from the start until `carbsUntil`, `carbsBefore` earlier.
+    private func buildMeals(start: Date, entries: [(start: Date, grams: Double)], end: Date, carbsUntil: TimeInterval, carbsBefore: Double = 0, glucose: (TimeInterval) -> Double = { _ in 120 }, insulinOnBoard: (TimeInterval) -> Double = { _ in 0 }, doses: [DoseEntry] = []) -> (meals: [TherapyOptimizerMeal], cutoff: Date) {
         let offsets = stride(from: -hour, through: end.timeIntervalSince(start), by: 300).map { $0 }
         return TherapyOptimizer.buildMeals(
             entries: entries,
             end: end,
-            carbsOnBoard: offsets.map { (date: start.addingTimeInterval($0), grams: $0 < carbsUntil ? 20 : 0) },
+            carbsOnBoard: offsets.map { (date: start.addingTimeInterval($0), grams: $0 < 0 ? carbsBefore : ($0 < carbsUntil ? 20 : 0)) },
             glucose: offsets.map { (date: start.addingTimeInterval($0), value: glucose($0)) },
             doses: doses,
             netInsulinOnBoard: offsets.map { (date: start.addingTimeInterval($0), units: insulinOnBoard($0)) },
@@ -455,6 +455,146 @@ final class TherapyOptimizerTests: XCTestCase {
         let built = buildMeals(start: start, entries: [(start: start, grams: 50)], end: start.addingTimeInterval(4 * hour), carbsUntil: 5 * hour)
         XCTAssertTrue(built.meals.isEmpty)
         XCTAssertEqual(built.cutoff, start)
+    }
+
+    /// E.g. a snack from a skipped window: its insulin would count for this meal, its carbs would not.
+    func testMealStartingWithEarlierCarbsOnBoardIsSkipped() {
+        let start = day0.addingTimeInterval(12 * hour)
+        let end = start.addingTimeInterval(8 * hour)
+        let built = buildMeals(start: start, entries: [(start: start, grams: 50)], end: end, carbsUntil: 2 * hour, carbsBefore: 10)
+        XCTAssertTrue(built.meals.isEmpty)
+        XCTAssertEqual(built.cutoff, end)
+    }
+
+    // MARK: - Collected input
+
+    func testSensitivityIsTheOneInEffectAtTheDate() {
+        let change = day0.addingTimeInterval(12 * hour)
+        let history = [
+            AbsoluteScheduleValue(startDate: day0, endDate: change, value: LoopQuantity(unit: .milligramsPerDeciliter, doubleValue: 50)),
+            AbsoluteScheduleValue(startDate: change, endDate: day0.addingTimeInterval(day), value: LoopQuantity(unit: .milligramsPerDeciliter, doubleValue: 45)),
+        ]
+        XCTAssertEqual(TherapyOptimizer.sensitivity(at: change.addingTimeInterval(-60), in: history) ?? 0, 50, accuracy: 0.0001)
+        XCTAssertEqual(TherapyOptimizer.sensitivity(at: change, in: history) ?? 0, 45, accuracy: 0.0001)
+        XCTAssertNil(TherapyOptimizer.sensitivity(at: day0.addingTimeInterval(-60), in: history))
+    }
+
+    func testPreMealIsNotRecordedAsOverride() {
+        let makeOverride = { (context: TemporaryScheduleOverride.Context, start: Date) in
+            TemporaryScheduleOverride(
+                context: context,
+                settings: TemporaryPresetSettings(targetRange: nil, insulinNeedsScaleFactor: nil),
+                startDate: start,
+                duration: .finite(self.hour),
+                enactTrigger: .local,
+                syncIdentifier: UUID()
+            )
+        }
+        let customStart = day0.addingTimeInterval(5 * hour)
+        // The Pre-Meal interval was recorded by an earlier version.
+        var intervals = [DateInterval(start: day0, duration: hour)]
+        TherapyOptimizer.record([makeOverride(.preMeal, day0), makeOverride(.custom, customStart)], in: &intervals, now: day0.addingTimeInterval(day))
+        XCTAssertEqual(intervals, [DateInterval(start: customStart, duration: hour)])
+    }
+
+    // MARK: - Relative to the profile, neighbouring hours
+
+    /// Meals that match a profile with 7 g/U in the morning and 10 g/U otherwise must not suggest any change.
+    func testMatchingHourlyCarbRatiosGiveNoAllDayChange() {
+        var state = makeState()
+        state.carbRatio = TherapyOptimizerValues(hourly: (0..<24).map { (6..<10).contains($0) ? 7.0 : 10.0 })
+        for index in 0..<3 {
+            TherapyOptimizerEngine.ingest([
+                meal(onDay: index, atHour: 8, carbs: 70, netInsulin: 10),
+                meal(onDay: index, atHour: 13, carbs: 60, netInsulin: 6),
+                meal(onDay: index, atHour: 19, carbs: 60, netInsulin: 6),
+            ], into: &state)
+        }
+        TherapyOptimizerEngine.applyDailyUpdate(to: &state, on: day0.addingTimeInterval(3 * day))
+        XCTAssertEqual(state.carbRatio.dataDaysAllDay, 3)
+        XCTAssertEqual(state.carbRatio.calculatedAllDay, state.carbRatio.startAllDay, accuracy: 0.0001)
+        for hour in 0..<24 {
+            XCTAssertEqual(state.carbRatio.calculated[hour], state.carbRatio.start[hour], accuracy: 0.0001, "hour \(hour)")
+        }
+    }
+
+    func testMatchingHourlySensitivitiesGiveNoAllDayChange() {
+        var state = makeState()
+        state.sensitivity = TherapyOptimizerValues(hourly: (0..<24).map { $0 < 12 ? 40.0 : 60.0 })
+        for index in 0..<3 {
+            var summary = TherapyOptimizerDaySummary(day: day0.addingTimeInterval(Double(index) * day))
+            summary.sensitivity[11].add(40, weight: 30)
+            summary.sensitivityAllDay.add(40, weight: 30)
+            state.summaries.append(summary)
+        }
+        TherapyOptimizerEngine.applyDailyUpdate(to: &state, on: day0.addingTimeInterval(3 * day))
+        XCTAssertEqual(state.sensitivity.dataDaysAllDay, 3)
+        XCTAssertEqual(state.sensitivity.calculatedAllDay, 50, accuracy: 0.0001)
+        // 12:00 uses the estimates of 11:00 relative to that hour's profile value.
+        XCTAssertEqual(state.sensitivity.dataDays[12], 3)
+        XCTAssertEqual(state.sensitivity.calculated[12], 60, accuracy: 0.0001)
+    }
+
+    func testSensitivityUsesNeighbourHoursOnlyWithTooLittleOwnData() {
+        var state = makeState()
+        for index in 0..<4 {
+            var summary = TherapyOptimizerDaySummary(day: day0.addingTimeInterval(Double(index) * day))
+            // 14:00 has its own data; 16:00 has one day.
+            summary.sensitivity[14].add(52, weight: 30)
+            if index == 0 {
+                summary.sensitivity[16].add(48, weight: 30)
+            }
+            state.summaries.append(summary)
+        }
+        TherapyOptimizerEngine.applyDailyUpdate(to: &state, on: day0.addingTimeInterval(4 * day))
+        XCTAssertEqual(state.sensitivity.dataDays[14], 4)
+        XCTAssertEqual(state.sensitivity.calculated[14], 52, accuracy: 0.0001)
+        XCTAssertEqual(state.sensitivity.dataDays[16], 4)
+        XCTAssertEqual(state.sensitivity.calculated[16], 52, accuracy: 0.0001)
+        XCTAssertEqual(state.sensitivity.dataDays[17], 1)
+        XCTAssertEqual(state.sensitivity.dataDays[20], 0)
+    }
+
+    func testCarbRatioWidensToTwoHoursOnlyWhenNeeded() {
+        var state = makeState()
+        TherapyOptimizerEngine.ingest([meal(onDay: 0, atHour: 11), meal(onDay: 1, atHour: 12), meal(onDay: 2, atHour: 14)], into: &state)
+        TherapyOptimizerEngine.applyDailyUpdate(to: &state, on: day0.addingTimeInterval(3 * day))
+        XCTAssertEqual(state.carbRatio.dataDays[12], 3)
+        XCTAssertEqual(state.carbRatio.calculated[12], 11, accuracy: 0.0001)
+        XCTAssertEqual(state.carbRatio.dataDays[15], 1)
+        XCTAssertEqual(state.carbRatio.calculated[15], 10, accuracy: 0.0001)
+    }
+
+    func testEstimatesNameWhatTheyRestOn() {
+        var values = TherapyOptimizerValues(hourly: Array(repeating: 1.0, count: 24))
+        XCTAssertEqual(values.estimateFillingFromAllDay(8), .none)
+        XCTAssertEqual(values.allDayEstimate, .none)
+
+        values.calculated[8] = 1.1
+        values.dataDays[8] = 1
+        XCTAssertEqual(values.estimateFillingFromAllDay(8), .preliminary(1.1))
+
+        values.calculatedAllDay = 1.25
+        values.dataDaysAllDay = 3
+        XCTAssertEqual(values.estimateFillingFromAllDay(8), .derived(1.25))
+        XCTAssertEqual(values.allDayEstimate, .measured(1.25))
+
+        values.dataDays[8] = 3
+        XCTAssertEqual(values.estimateFillingFromAllDay(8), .measured(1.1))
+    }
+
+    func testBasalEstimateIsInterpolatedOnlyBetweenNearbyHours() {
+        var values = TherapyOptimizerValues(hourly: Array(repeating: 1.0, count: 24))
+        for (hour, value) in [(23, 1.0), (2, 1.3)] {
+            values.calculated[hour] = value
+            values.dataDays[hour] = 3
+        }
+        XCTAssertEqual(values.estimateFillingFromNeighbours(23), .measured(1.0))
+        XCTAssertEqual(values.estimateFillingFromNeighbours(0).value ?? 0, 1.1, accuracy: 0.0001)
+        XCTAssertEqual(values.estimateFillingFromNeighbours(1).value ?? 0, 1.2, accuracy: 0.0001)
+        // Data on one side only.
+        XCTAssertEqual(values.estimateFillingFromNeighbours(4), .none)
+        XCTAssertEqual(values.estimateFillingFromNeighbours(12), .none)
     }
 
     // MARK: - Replay from stored days
