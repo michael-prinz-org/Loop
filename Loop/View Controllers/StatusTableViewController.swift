@@ -754,11 +754,16 @@ final class StatusTableViewController: LoopChartsTableViewController {
 
         // Insulin Delivery
         if let doseEntries = doseEntries {
+            let activityCurves = Dictionary(uniqueKeysWithValues: Set(doseEntries.map(\.insulinType)).map {
+                ($0, InsulinActivityCurve(model: loopManager.insulinModel(for: $0)))
+            })
             charts.setDoseEntries(
                 doseEntries.withScheduledBasalRates(from: temporaryPresetsManager.basalRateScheduleApplyingOverrideHistory),
-                maximumScheduledBasalRate: settingsManager.settings.basalRateSchedule?.items.map(\.value).max()
+                maximumScheduledBasalRate: settingsManager.settings.basalRateSchedule?.items.map(\.value).max(),
+                activityCurves: activityCurves
             )
         }
+        charts.updateBolusActivity()
         if let totalDelivery = totalDelivery {
             self.totalDelivery = totalDelivery
         }

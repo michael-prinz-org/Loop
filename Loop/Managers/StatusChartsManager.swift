@@ -126,9 +126,22 @@ extension StatusChartsManager {
 extension StatusChartsManager {
     /// - Parameter maximumScheduledBasalRate: The highest rate of the basal schedule, in U/hour: the depth
     ///   of the chart below its zero line.
-    func setDoseEntries(_ doseEntries: [DoseEntry], maximumScheduledBasalRate: Double?) {
+    /// - Parameter activityCurves: How each insulin type in `doseEntries` acts over time, for the bolus colors.
+    func setDoseEntries(_ doseEntries: [DoseEntry], maximumScheduledBasalRate: Double?, activityCurves: [InsulinType?: InsulinActivityCurve]) {
         dose.doseEntries = doseEntries
         dose.maximumScheduledBasalRate = maximumScheduledBasalRate
+        dose.activityCurves = activityCurves
+        dose.activityDate = Date()
+        invalidateChart(atIndex: ChartIndex.dose.rawValue)
+    }
+
+    /// Colors the boluses by their effect now. New doses can be up to a pod communication interval apart, so the
+    /// colors are kept current without them, at most once a minute.
+    func updateBolusActivity(now: Date = Date()) {
+        guard abs(now.timeIntervalSince(dose.activityDate)) >= .minutes(1) else {
+            return
+        }
+        dose.activityDate = now
         invalidateChart(atIndex: ChartIndex.dose.rawValue)
     }
 
