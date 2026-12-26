@@ -178,7 +178,7 @@ public struct PodCommunicationSettings: Equatable {
     public static let minimumInterval: TimeInterval = .minutes(5)
 
     /// Largest allowed value for `interval`.
-    public static let maximumInterval: TimeInterval = .minutes(60)
+    public static let maximumInterval: TimeInterval = .minutes(30)
 
     /// Value for `interval` when the user has not chosen one yet.
     public static let defaultInterval: TimeInterval = .minutes(15)

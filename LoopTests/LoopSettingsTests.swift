@@ -41,6 +41,17 @@ class LoopSettingsTests: XCTestCase {
         XCTAssertEqual(LoopSettings(rawValue: raw)?.podCommunication.interval, PodCommunicationSettings.minimumInterval)
     }
 
+    func testStoredIntervalAboveThirtyMinutesBecomesThirty() {
+        var raw = LoopSettings().rawValue
+        // Up to 60 minutes could be chosen in earlier versions
+        raw["customLoopIntervalEnabled"] = true
+        raw["customLoopInterval"] = TimeInterval.minutes(60)
+
+        let restored = LoopSettings(rawValue: raw)
+        XCTAssertEqual(restored?.podCommunication.isIntervalEnabled, true)
+        XCTAssertEqual(restored?.podCommunication.interval, .minutes(30))
+    }
+
     func testSkipsRoutineSyncInBackgroundRawValueRoundTrip() {
         var settings = LoopSettings()
         settings.podCommunication.skipsRoutineSyncInBackground = true
